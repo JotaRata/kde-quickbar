@@ -6,14 +6,19 @@
 
 #pragma once
 
+#include "app-patches/appmenupatch.h"
+
 #include <KWindowSystem>
 #include <QAbstractListModel>
 #include <QAction>
 #include <QPointer>
 #include <QRect>
+#include <QSet>
 #include <QStringList>
+#include <memory>
 #include <qqmlregistration.h>
 #include <tasksmodel.h>
+#include <vector>
 #include <virtualdesktopinfo.h>
 
 #include <Plasma/Containment>
@@ -165,6 +170,7 @@ private:
     bool m_usingDesktopMenu = false;
     QString m_applicationName;
     QVariant m_applicationIcon;
+    QString m_appPatchMenuIdentity;
     QString m_excludedItemsRegex;
     QRegularExpression m_compiledExcludedRegex;
 
@@ -186,6 +192,19 @@ private:
     void applyDesktopMenu();
     void clearApplicationMenu();
     bool shouldUseGenericMenu(const QModelIndex &activeTaskIndex) const;
+    // Select the first registered app patch matching the active window.
+    void updateActiveAppPatch(const QModelIndex &index);
+    void applyActiveAppPatch();
+    // A patch can replace the imported menu entirely (e.g. Unity's broken
+    // DBusMenu proxy). The model still owns and exposes it like any other menu.
+    void rebuildAppPatchMenu();
+    void installAppPatchMenu(QMenu *menu);
+    // FullView borrows the model menu's QActions into a proxy popup. Defer
+    // deletion so switching apps mid-popup cannot free actions still in use.
+    void releaseAppPatchMenu();
+    bool shouldRebuildAppPatchMenu() const;
+    void applyAppPatchToMenu(QMenu *menu, QSet<QMenu *> &visited);
+    void watchPatchedAction(QAction *action);
     void quitActiveTask();
     void minimizeActiveTask();
     void maximizeActiveTask();
@@ -248,6 +267,9 @@ private:
     std::unique_ptr<QMenu> m_genericMenu;
     std::unique_ptr<QMenu> m_windowMenu;
     std::unique_ptr<QMenu> m_systemMenu;
+    // Owned here because AppMenuModel is a QObject, while QMenu requires a
+    // QWidget parent; a per-app provider can still hand us a standalone menu.
+    std::unique_ptr<QMenu> m_appPatchMenu;
     // Sleep/Hibernate entries of the system menu, for the availability check.
     QPointer<QAction> m_sleepAction;
     QPointer<QAction> m_hibernateAction;
@@ -273,4 +295,10 @@ private:
     QString m_menuObjectPath;
 
     std::unique_ptr<KDBusMenuImporter> m_importer;
+
+    std::vector<std::unique_ptr<AppMenuPatch>> m_appPatches;
+    AppMenuPatchContext m_patchContext;
+    AppMenuPatch *m_activeAppPatch = nullptr;
+    bool m_applyingAppPatch = false;
+    bool m_usingAppPatchMenu = false;
 };

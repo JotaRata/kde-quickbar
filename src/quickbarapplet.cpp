@@ -10,6 +10,7 @@
 
 #include <QAction>
 #include <QDBusConnection>
+#include <QDebug>
 #include <QDBusConnectionInterface>
 #include <QDBusServiceWatcher>
 #include <QGuiApplication>
@@ -779,6 +780,7 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
     QMenu *actionMenu = createMenu(idx);
     if (actionMenu) {
         const bool isSearchMenu = actionMenu->property(AppMenuModel::SearchMenuProperty).toBool();
+        const bool isProviderMenu = actionMenu->property("quickbarProviderMenu").toBool();
         // this is a workaround where Qt will fail to realize a mouse has been released
         // this happens if a window which does not accept focus spawns a new window that takes focus and X grab
         // whilst the mouse is depressed
@@ -793,7 +795,10 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
         };
 
-        if (view() == FullView && !isSearchMenu) {
+        // Provider menus (e.g. Unity GMenu fallback) are owned by the model.
+        // Borrow them directly: stealing their actions into the FullView proxy
+        // breaks QAction triggering for top-level items.
+        if (view() == FullView && !isSearchMenu && !isProviderMenu) {
             if (!m_currentMenu || !m_ownsCurrentMenu) {
                 // Fresh state or returning from CompactView/the borrowed
                 // search menu, whose pointers must never be reused as the
