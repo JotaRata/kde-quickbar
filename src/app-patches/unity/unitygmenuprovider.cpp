@@ -59,6 +59,17 @@ struct MenuTarget {
 };
 
 #if QT_CONFIG(xcb)
+// Windows can disappear between XQueryTree() and the property reads below.
+// Xlib's default handler treats such errors as fatal and exits the process,
+// which kills plasmashell. The walk is read-only and a failure only means we
+// fall back to the DBusMenu importer, so swallow every X error while it runs.
+thread_local XErrorHandler s_previousXErrorHandler = nullptr;
+
+int ignoreWindowWalkErrors(Display *, XErrorEvent *)
+{
+    return 0;
+}
+
 Display *openX11Display(bool &ownsDisplay)
 {
     if (auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()) {
@@ -187,6 +198,8 @@ QList<MenuTarget> resolveMenuTargets(const AppMenuPatchContext &context)
         return {};
     }
 
+    s_previousXErrorHandler = XSetErrorHandler(ignoreWindowWalkErrors);
+
     QList<MenuTarget> targets;
     auto addTarget = [&targets](const MenuTarget &target) {
         if (target.isValid() && !targets.contains(target)) {
@@ -218,6 +231,12 @@ QList<MenuTarget> resolveMenuTargets(const AppMenuPatchContext &context)
     for (const MenuTarget &target : byClass) {
         addTarget(target);
     }
+
+    // Flush pending X errors while the guard is still installed, then restore
+    // whatever handler Qt/Xlib had before the walk.
+    XSync(display, False);
+    XSetErrorHandler(s_previousXErrorHandler);
+    s_previousXErrorHandler = nullptr;
 
     if (ownsDisplay) {
         XCloseDisplay(display);
