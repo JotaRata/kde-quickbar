@@ -695,6 +695,15 @@ void AppMenuModel::applyActiveAppPatch()
 
 void AppMenuModel::rebuildAppPatchMenu()
 {
+    // Rebuilding frees the current tree. FullView borrows its submenus
+    // directly, so never do it while one is showing: the popup would be
+    // orphaned and the next button press could open a second one next to it.
+    if (hasVisibleAppPatchMenu()) {
+        m_appPatchRebuildPending = true;
+        return;
+    }
+    m_appPatchRebuildPending = false;
+
     QMenu *menu = m_activeAppPatch ? m_activeAppPatch->createMenu(m_patchContext, this) : nullptr;
     if (!menu || menu->isEmpty()) {
         delete menu;
@@ -704,8 +713,42 @@ void AppMenuModel::rebuildAppPatchMenu()
     installAppPatchMenu(menu);
 }
 
+bool AppMenuModel::hasVisibleAppPatchMenu() const
+{
+    if (!m_appPatchMenu) {
+        return false;
+    }
+    if (m_appPatchMenu->isVisible()) {
+        return true;
+    }
+    const auto submenus = m_appPatchMenu->findChildren<QMenu *>();
+    for (const QMenu *submenu : submenus) {
+        if (submenu->isVisible()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AppMenuModel::scheduleAppPatchRebuild()
+{
+    if (!m_appPatchRebuildPending) {
+        return;
+    }
+    // aboutToHide() is emitted before the popup is actually hidden, so check
+    // again once the event has unwound. Nested submenus close individually;
+    // the last one to hide triggers the next attempt.
+    QTimer::singleShot(0, this, [this] {
+        if (!m_appPatchRebuildPending || !m_usingAppPatchMenu || !m_activeAppPatch) {
+            return;
+        }
+        rebuildAppPatchMenu();
+    });
+}
+
 void AppMenuModel::releaseAppPatchMenu()
 {
+    m_appPatchRebuildPending = false;
     m_appPatchMenuIdentity.clear();
     if (QMenu *menu = m_appPatchMenu.release()) {
         // QuickBar may still be showing one of these menus (FullView borrows
@@ -750,16 +793,18 @@ void AppMenuModel::installAppPatchMenu(QMenu *menu)
     m_usingDesktopMenu = false;
     m_usingAppPatchMenu = true;
     m_importer.reset();
-    m_appPatchMenuIdentity = menu ? menu->property("quickbarAppPatchMenuIdentity").toString() : QString();
+    m_appPatchMenuIdentity = m_activeAppPatch ? m_activeAppPatch->menuIdentity(m_patchContext) : QString();
     if (menu) {
         // QuickBar opens the top-level action's submenu (File/Edit/...), not
         // the root provider menu. Mark the whole tree so those submenus are
         // borrowed directly instead of having their actions stolen into the
         // FullView proxy (which breaks QAction triggering).
         menu->setProperty("quickbarProviderMenu", true);
+        connect(menu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleAppPatchRebuild, Qt::UniqueConnection);
         const auto submenus = menu->findChildren<QMenu *>();
         for (QMenu *submenu : submenus) {
             submenu->setProperty("quickbarProviderMenu", true);
+            connect(submenu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleAppPatchRebuild, Qt::UniqueConnection);
         }
     }
     m_appPatchMenu.reset(menu);

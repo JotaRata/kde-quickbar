@@ -203,6 +203,11 @@ private:
     // deletion so switching apps mid-popup cannot free actions still in use.
     void releaseAppPatchMenu();
     bool shouldRebuildAppPatchMenu() const;
+    // A provider menu tree can be on screen when the app pushes an update.
+    // Deleting it then leaves the visible popup orphaned, so retry after it
+    // closes instead.
+    bool hasVisibleAppPatchMenu() const;
+    void scheduleAppPatchRebuild();
     void applyAppPatchToMenu(QMenu *menu, QSet<QMenu *> &visited);
     void watchPatchedAction(QAction *action);
     void quitActiveTask();
@@ -301,4 +306,5 @@ private:
     AppMenuPatch *m_activeAppPatch = nullptr;
     bool m_applyingAppPatch = false;
     bool m_usingAppPatchMenu = false;
+    bool m_appPatchRebuildPending = false;
 };

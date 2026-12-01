@@ -62,9 +62,10 @@ public:
     }
 
     // Opaque identity for the menu this patch would provide. The model
-    // rebuilds a provider-backed menu when the identity changes (for example,
-    // a GTK app moved to a different GMenu bus name/object path). Empty means
-    // "unknown / always rebuild on demand only".
+    // rebuilds a provider-backed menu when the identity changes. Keep it
+    // cheap and app-scoped: transient window/bus objects change while the
+    // menu is on screen, and rebuilding then orphans the visible popup.
+    // Empty means "unknown / only rebuild on demand".
     virtual QString menuIdentity(const AppMenuPatchContext &context) const
     {
         Q_UNUSED(context)

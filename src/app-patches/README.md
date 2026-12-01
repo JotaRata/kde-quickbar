@@ -32,6 +32,8 @@ Only one patch is active at a time.
    - optionally `providesMenu()`/`createMenu()` if the DBusMenu export cannot
      be used at all;
    - optionally `menuIdentity()` so a provider menu is only rebuilt when the
-     underlying source (for example a GMenu bus name/object path) changes.
+     underlying source changes. Keep it cheap and app-scoped (e.g. the
+     process id): keying on transient window/bus objects rebuilds the whole
+     menu while the user has it open.
 3. Register the class in `src/app-patches/apppatches.cpp`.
 4. Add the new `.cpp` and `.h` to `CPP_SOURCES` in `CMakeLists.txt`.
