@@ -855,6 +855,15 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             // actions, return them back to the model first — otherwise the
             // source submenu is left empty and the next FullView use reads
             // freed/corrupted state and crashes.
+
+            // Each borrowed menu is its own popup window. Close the previous
+            // one before showing the next: two stacked popups cannot both
+            // hold the Wayland grab, so the new menu ends up unresponsive and
+            // the old one stays on screen next to it.
+            if (!m_ownsCurrentMenu && m_currentMenu && m_currentMenu != actionMenu && m_currentMenu->isVisible()) {
+                m_currentMenu->hide();
+            }
+
             restoreStolenActions();
             if (m_ownsCurrentMenu && m_currentMenu) {
                 QMenu *proxy = m_currentMenu.data();
@@ -879,6 +888,11 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_sourceMenu = actionMenu;
             m_ownsCurrentMenu = false;
+            // Borrowed menus can be dismissed by the user (click elsewhere,
+            // Escape, compositor popup_done) without QuickBar knowing. Track
+            // it like the FullView proxy so currentIndex is reset and the
+            // same bar button can open the menu again.
+            connect(m_currentMenu, &QMenu::aboutToHide, this, &QuickBarApplet::onMenuAboutToHide, Qt::UniqueConnection);
         }
 
         QTimer::singleShot(0, ctx, ungrabMouseHack);
@@ -957,6 +971,8 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_currentMenu->removeEventFilter(this);
             m_currentMenu->installEventFilter(this);
+            m_currentMenu->winId(); // create window handle
+            m_currentMenu->windowHandle()->setTransientParent(ctx->window());
             m_currentMenu->popup(pos);
 
             auto d = QMenuPrivate::get(m_currentMenu.data());
@@ -970,7 +986,6 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             clampActionRects(m_currentMenu.data());
             hookSubmenus(m_currentMenu.data());
-            connect(actionMenu, &QMenu::aboutToHide, this, &QuickBarApplet::onMenuAboutToHide, Qt::UniqueConnection);
         }
 
         if (auto *lineEdit = m_currentMenu->findChild<QLineEdit *>()) {
