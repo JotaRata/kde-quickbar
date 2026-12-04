@@ -44,6 +44,19 @@ public:
     // Must be idempotent: the model re-applies it on every menu refresh.
     virtual void apply(QAction *action) = 0;
 
+    // Whether the model may eagerly announce menus to the app (DBusMenu
+    // AboutToShow plus the "opened" event) for the root and every top-level
+    // submenu. Firefox's XUL menubar exporter keeps re-exporting the whole
+    // menu while an announced menu is considered open, so each layout update
+    // turns into a feedback loop that makes the menu bar flicker. Patches for
+    // those apps return false: the importer then only refreshes layouts for
+    // eager preloads and sends the "opened" event for menus the user actually
+    // opens.
+    virtual bool announcesMenus() const
+    {
+        return true;
+    }
+
     // True when this patch builds the menu itself instead of importing it
     // from the app's DBusMenu object.
     virtual bool providesMenu() const

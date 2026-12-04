@@ -1855,8 +1855,19 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
         releaseAppPatchMenu();
         m_importer = std::make_unique<KDBusMenuImporter>(serviceName, menuObjectPath);
+        // Firefox-family exporters (Zotero) re-export the menubar forever after
+        // an "opened" announcement. Their patches make the importer refresh
+        // layouts without announcing menus.
+        const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+        m_importer->setAnnouncesMenus(announceMenus);
+        m_importer->setPrimesDynamicMenus(!announceMenus);
         m_menu = m_importer->menu();
-        QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        // The importer constructor already fetched the root layout. With
+        // announcements disabled (Firefox-family apps), that fetch recursively
+        // preloads every submenu, so a queued update would only duplicate it.
+        if (!m_activeAppPatch || m_activeAppPatch->announcesMenus()) {
+            QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        }
 
         connect(m_importer.get(), &DBusMenuImporter::menuUpdated, this, [this](QMenu *menu) {
             QMenu *currentImporterMenu = m_importer ? m_importer->menu() : nullptr;
@@ -1890,6 +1901,7 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
             // cache first layer of sub menus, which we'll be popping up
             const auto actions = m_menu->actions();
+            const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
             for (QAction *a : actions) {
                 // signal dataChanged when the action changes
                 connect(a, &QAction::changed, this, [this, a] {
@@ -1904,7 +1916,10 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
                 connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
 
-                if (a->menu()) {
+                // Firefox-family importers preload recursively on their own;
+                // announcing every submenu here would make Zotero re-export
+                // the menubar continuously.
+                if (announceMenus && a->menu()) {
                     m_importer->updateMenu(a->menu());
                 }
             }

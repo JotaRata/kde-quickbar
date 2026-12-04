@@ -17,6 +17,7 @@
 #include <QDBusVariant>
 #include <QDebug>
 #include <QFont>
+#include <QHash>
 #include <QMenu>
 #include <QPointer>
 #include <QSet>
@@ -47,6 +48,7 @@ static QTime sChrono;
 static constexpr const char *DBUSMENU_PROPERTY_ID = "_dbusmenu_id";
 static constexpr const char *DBUSMENU_PROPERTY_ICON_NAME = "_dbusmenu_icon_name";
 static constexpr const char *DBUSMENU_PROPERTY_ICON_DATA_HASH = "_dbusmenu_icon_data_hash";
+static constexpr const char *DBUSMENU_PROPERTY_TOGGLE_TYPE = "_dbusmenu_toggle_type";
 
 static QAction *createKdeTitle(QAction *action, QWidget *parent)
 {
@@ -71,6 +73,12 @@ public:
 
     DBusMenuInterface *m_interface;
     QMenu *m_menu = nullptr;
+    bool m_announcesMenus = true;
+    bool m_primesDynamicMenus = false;
+    int m_primeRounds = 0;
+    bool m_primeInFlight = false;
+    int m_pendingRefreshes = 0;
+    QHash<QString, int> m_primeAttempts;
     using ActionForId = QMap<int, QAction *>;
     ActionForId m_actionForId;
     QTimer m_pendingLayoutUpdateTimer;
@@ -80,6 +88,7 @@ public:
 
     QDBusPendingCallWatcher *refresh(int id)
     {
+        ++m_pendingRefreshes;
         auto call = m_interface->GetLayout(id, 1, QStringList());
         auto *watcher = new QDBusPendingCallWatcher(call, q);
         watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
@@ -121,10 +130,7 @@ public:
         QString toggleType = map.take(QStringLiteral("toggle-type")).toString();
         if (!toggleType.isEmpty()) {
             action->setCheckable(true);
-            if (toggleType == QLatin1String("radio")) {
-                auto *group = new QActionGroup(action);
-                group->addAction(action);
-            }
+            action->setProperty(DBUSMENU_PROPERTY_TOGGLE_TYPE, toggleType);
         }
 
         bool isKdeTitle = map.take(QStringLiteral("x-kde-title")).toBool();
@@ -135,6 +141,107 @@ public:
         }
 
         return action;
+    }
+
+    /**
+     * Radio items must share one exclusive QActionGroup per contiguous block,
+     * otherwise Qt cannot uncheck the previously selected item. Exporters do
+     * not reliably reset the old item's toggle-state, so enforce it here.
+     */
+    void rebuildRadioGroups(QMenu *menu)
+    {
+        const auto oldGroups = menu->findChildren<QActionGroup *>(QString(), Qt::FindDirectChildrenOnly);
+        qDeleteAll(oldGroups);
+
+        QActionGroup *group = nullptr;
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            const bool isRadio = !action->isSeparator()
+                && action->property(DBUSMENU_PROPERTY_TOGGLE_TYPE).toString() == QLatin1String("radio");
+            if (!isRadio) {
+                group = nullptr;
+                continue;
+            }
+            if (!group) {
+                group = new QActionGroup(menu);
+                group->setExclusive(true);
+            }
+            group->addAction(action);
+        }
+    }
+
+    bool isUnpopulatedMenu(QMenu *menu) const
+    {
+        const auto actions = menu->actions();
+        if (actions.isEmpty()) {
+            return true;
+        }
+        if (actions.size() == 1) {
+            QAction *action = actions.first();
+            // Firefox's exporter represents a popup whose contents have not
+            // been built yet with a single placeholder entry.
+            return !action->isSeparator() && !action->menu()
+                && (action->text().isEmpty() || action->text() == QLatin1String("Label Empty"));
+        }
+        return false;
+    }
+
+    QMenu *findUnpopulatedMenu(QMenu *menu, const QString &path, QString *pathOut) const
+    {
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            QMenu *submenu = action->menu();
+            if (!submenu) {
+                continue;
+            }
+            const QString subPath = path.isEmpty() ? action->text() : path + QStringLiteral(" > ") + action->text();
+            if (isUnpopulatedMenu(submenu) && m_primeAttempts.value(subPath, 0) < 2) {
+                if (pathOut) {
+                    *pathOut = subPath;
+                }
+                return submenu;
+            }
+            QString foundPath;
+            if (QMenu *found = findUnpopulatedMenu(submenu, subPath, &foundPath)) {
+                if (pathOut) {
+                    *pathOut = foundPath;
+                }
+                return found;
+            }
+        }
+        return nullptr;
+    }
+
+    void primeDynamicMenus(DBusMenuImporter *q)
+    {
+        if (!m_primesDynamicMenus || m_primeInFlight) {
+            return;
+        }
+        QString path;
+        QMenu *menu = findUnpopulatedMenu(q->menu(), QString(), &path);
+        if (!menu) {
+            m_primeRounds = 0;
+            return;
+        }
+        if (m_primeRounds >= 32) {
+            return;
+        }
+        QAction *action = menu->menuAction();
+        if (!action) {
+            return;
+        }
+        const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+        ++m_primeAttempts[path];
+        ++m_primeRounds;
+        m_primeInFlight = true;
+        auto call = m_interface->AboutToShow(id);
+        auto *watcher = new QDBusPendingCallWatcher(call, q);
+        watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, q, [this](QDBusPendingCallWatcher *w) {
+            w->deleteLater();
+            m_primeInFlight = false;
+            refresh(0);
+        });
     }
 
     /**
@@ -370,6 +477,19 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     int parentId = watcher->property(DBUSMENU_PROPERTY_ID).toInt();
     watcher->deleteLater();
 
+    // Priming must wait until the whole tree has been preloaded; otherwise
+    // every submenu still looks empty and we would announce static menus.
+    struct PendingRefreshGuard {
+        DBusMenuImporterPrivate *d;
+        DBusMenuImporter *q;
+        ~PendingRefreshGuard()
+        {
+            if (--d->m_pendingRefreshes == 0) {
+                d->primeDynamicMenus(q);
+            }
+        }
+    } guard{d, this};
+
     QMenu *menu = d->menuForId(parentId);
 
     QDBusPendingReply<uint, DBusMenuLayoutItem> reply = *watcher;
@@ -447,7 +567,21 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         }
     }
 
+    d->rebuildRadioGroups(menu);
     Q_EMIT menuUpdated(menu);
+
+    if (!d->m_announcesMenus) {
+        // Firefox-family apps (Zotero) expose their whole menu tree through
+        // GetLayout, but rebuild every item id on AboutToShow. Preload nested
+        // submenus recursively so deeper popups are already populated when
+        // the user reaches them.
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            if (QMenu *submenu = action->menu()) {
+                d->refresh(action->property(DBUSMENU_PROPERTY_ID).toInt());
+            }
+        }
+    }
 }
 
 void DBusMenuImporter::actionActivated(int id)
@@ -474,6 +608,14 @@ void DBusMenuImporter::updateMenu(QMenu *menu)
 
     int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
 
+    if (!d->m_announcesMenus) {
+        // Firefox-family exporters rebuild every item id on AboutToShow, so an
+        // announced preload invalidates the very menu it is trying to fill.
+        // Fetching the layout directly keeps the ids stable.
+        d->refresh(id);
+        return;
+    }
+
     auto call = d->m_interface->AboutToShow(id);
     auto *watcher = new QDBusPendingCallWatcher(call, this);
     watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
@@ -481,6 +623,16 @@ void DBusMenuImporter::updateMenu(QMenu *menu)
 
     // Firefox deliberately ignores "aboutToShow" whereas Qt ignores" opened", so we'll just send both all the time...
     d->sendEvent(id, QStringLiteral("opened"));
+}
+
+void DBusMenuImporter::setAnnouncesMenus(bool announces)
+{
+    d->m_announcesMenus = announces;
+}
+
+void DBusMenuImporter::setPrimesDynamicMenus(bool primes)
+{
+    d->m_primesDynamicMenus = primes;
 }
 
 void DBusMenuImporter::slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *watcher)
@@ -527,6 +679,19 @@ void DBusMenuImporter::slotMenuAboutToShow()
 {
     auto *menu = qobject_cast<QMenu *>(sender());
     Q_ASSERT(menu);
+
+    if (!d->m_announcesMenus) {
+        // The user is actually opening this menu: let Firefox run its
+        // popupshowing handlers (dynamic submenus) but skip AboutToShow,
+        // which would rebuild every item id underneath the open popup. The
+        // preloaded layout stays valid; any change the app makes while
+        // showing arrives through LayoutUpdated and is refreshed there.
+        QAction *action = menu->menuAction();
+        Q_ASSERT(action);
+        const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+        d->sendEvent(id, QStringLiteral("opened"));
+        return;
+    }
 
     updateMenu(menu);
 }
