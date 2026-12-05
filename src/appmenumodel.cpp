@@ -1794,6 +1794,20 @@ QVariant AppMenuModel::data(const QModelIndex &index, int role) const
     return {};
 }
 
+void AppMenuModel::configureImporter(KDBusMenuImporter *importer)
+{
+    if (!importer) {
+        return;
+    }
+    // Firefox-family exporters (Zotero, Firefox) re-export the menubar or
+    // renumber every item id when a menu is announced. Their patches make the
+    // importer refresh layouts without announcing menus.
+    const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+    importer->setAnnouncesMenus(announceMenus);
+    importer->setPrimesDynamicMenus(!announceMenus
+                                    && (!m_activeAppPatch || m_activeAppPatch->primesDynamicMenus()));
+}
+
 void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QString &menuObjectPath)
 {
     if (m_serviceName == serviceName && m_menuObjectPath == menuObjectPath) {
@@ -1806,6 +1820,9 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
                 rebuildAppPatchMenu();
             }
         } else if (m_importer) {
+            // The active task may report its app id a moment after activation,
+            // so a patch can become active while the same importer is reused.
+            configureImporter(m_importer.get());
             QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
         }
         return;
@@ -1855,12 +1872,7 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
         releaseAppPatchMenu();
         m_importer = std::make_unique<KDBusMenuImporter>(serviceName, menuObjectPath);
-        // Firefox-family exporters (Zotero) re-export the menubar forever after
-        // an "opened" announcement. Their patches make the importer refresh
-        // layouts without announcing menus.
-        const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
-        m_importer->setAnnouncesMenus(announceMenus);
-        m_importer->setPrimesDynamicMenus(!announceMenus);
+        configureImporter(m_importer.get());
         m_menu = m_importer->menu();
         // The importer constructor already fetched the root layout. With
         // announcements disabled (Firefox-family apps), that fetch recursively

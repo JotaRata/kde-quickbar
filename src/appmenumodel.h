@@ -294,6 +294,7 @@ private:
     void removeSearchActionsFromMenu();
     void insertSearchActionsIntoMenu(const QString &filter = QString());
     bool includeSearchInModel() const;
+    void configureImporter(KDBusMenuImporter *importer);
 
     QDBusServiceWatcher *m_serviceWatcher;
     QString m_serviceName;

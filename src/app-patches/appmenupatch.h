@@ -57,6 +57,16 @@ public:
         return true;
     }
 
+    // Whether the importer should eagerly build submenus the exporter leaves
+    // as placeholders ("Label Empty"). Zotero builds them on AboutToShow, so
+    // priming them once keeps the preloaded tree stable. Firefox ignores
+    // AboutToShow and builds them from "opened" when the user opens the menu,
+    // so priming would only renumber ids without filling anything.
+    virtual bool primesDynamicMenus() const
+    {
+        return true;
+    }
+
     // True when this patch builds the menu itself instead of importing it
     // from the app's DBusMenu object.
     virtual bool providesMenu() const

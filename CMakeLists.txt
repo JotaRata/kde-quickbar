@@ -64,6 +64,8 @@ plasma_add_applet(org.quickbar.globalmenu
         src/app-patches/appmenupatch.h
         src/app-patches/apppatches.cpp
         src/app-patches/apppatches.h
+        src/app-patches/firefox/firefoxmenupatch.cpp
+        src/app-patches/firefox/firefoxmenupatch.h
         src/app-patches/unity/unitymenupatch.cpp
         src/app-patches/unity/unitymenupatch.h
         src/app-patches/unity/unitygmenuprovider.cpp
