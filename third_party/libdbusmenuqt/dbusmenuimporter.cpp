@@ -158,7 +158,11 @@ public:
         updateAction(action, map, map.keys());
 
         if (isKdeTitle) {
+            const QVariant idProperty = action->property(DBUSMENU_PROPERTY_ID);
             action = createKdeTitle(action, parent);
+            // Keep the id marker on the returned action: the refresh code
+            // uses it to tell imported actions apart from QMenu internals.
+            action->setProperty(DBUSMENU_PROPERTY_ID, idProperty);
         }
 
         return action;
@@ -597,6 +601,16 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
     QSet<QAction *> seenActions;
     const auto rememberAction = [&](QAction *action) {
         if (!action || action == ownMenuAction || action->menu() == menu || seenActions.contains(action)) {
+            return;
+        }
+        // QMenu creates its own default menu action as a direct QAction child.
+        // When the menu is used as a submenu, menuAction() is overridden by
+        // the action that owns the submenu, so the default action is not
+        // filtered by the ownMenuAction check above. Never treat it (or any
+        // other internal child) as an imported action: deleting it leaves
+        // QMenuPrivate::defaultMenuAction dangling and crashes the next
+        // setMenu() call.
+        if (!action->property(DBUSMENU_PROPERTY_ID).isValid()) {
             return;
         }
         seenActions.insert(action);
