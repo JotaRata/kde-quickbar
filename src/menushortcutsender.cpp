@@ -9,6 +9,7 @@
 #include <QAction>
 #include <QGuiApplication>
 #include <QKeyCombination>
+#include <QTimer>
 
 #include <array>
 #include <cstdint>
@@ -220,13 +221,8 @@ void sendKeysym(KWinFakeInputState &state, uint32_t keysym, uint32_t keyState)
     org_kde_kwin_fake_input_keyboard_keysym(state.fakeInput, keysym, keyState);
 }
 
-bool sendViaKWinFakeInput(const QKeyCombination &combination)
+bool sendCombinationNow(KWinFakeInputState &state, const QKeyCombination &combination)
 {
-    KWinFakeInputState &state = kwinFakeInputState();
-    if (!state.fakeInput) {
-        return false;
-    }
-
     const uint32_t keysym = keysymForQtKey(combination.key());
     if (!keysym) {
         return false;
@@ -260,11 +256,51 @@ bool sendViaKWinFakeInput(const QKeyCombination &combination)
         sendKeysym(state, pressedModifiers[--pressedModifierCount], WL_KEYBOARD_KEY_STATE_RELEASED);
     }
 
-    // QMenu has already hidden its popup (and queued its teardown) before the
-    // action's triggered() signal fires. Flushing now sends popup teardown and
-    // the fake key events in order over the same connection, so KWin restores
-    // keyboard focus to the application before processing the shortcut.
+    return true;
+}
+
+bool sendSequenceNow(KWinFakeInputState &state, const QKeySequence &sequence)
+{
+    bool sent = false;
+    for (int i = 0; i < sequence.count(); ++i) {
+        sent = sendCombinationNow(state, sequence[i]) || sent;
+    }
+    if (sent) {
+        wl_display_flush(state.display);
+    }
+    return sent;
+}
+
+// QMenu already hides its popup (and queues its teardown) before triggered()
+// fires. Send the popup teardown first so KWin restores keyboard focus to the
+// active application. QtWayland only reactivates its QWindow in a
+// wl_display_sync callback, so wait briefly before injecting the keysyms;
+// otherwise Qt clients process the keys while focusWindow() is still null and
+// drop shortcuts such as QML/Kirigami Edit actions.
+constexpr int shortcutDispatchDelayMs = 50;
+
+bool sendViaKWinFakeInput(const QKeySequence &sequence)
+{
+    KWinFakeInputState &state = kwinFakeInputState();
+    if (!state.fakeInput || sequence.isEmpty()) {
+        return false;
+    }
+
+    bool supported = false;
+    for (int i = 0; i < sequence.count(); ++i) {
+        if (keysymForQtKey(sequence[i].key())) {
+            supported = true;
+            break;
+        }
+    }
+    if (!supported) {
+        return false;
+    }
+
     wl_display_flush(state.display);
+    QTimer::singleShot(shortcutDispatchDelayMs, qApp, [sequence] {
+        sendSequenceNow(kwinFakeInputState(), sequence);
+    });
     return true;
 }
 #endif
@@ -303,13 +339,11 @@ bool MenuShortcutSender::sendToActiveWindow(const QKeySequence &sequence)
         return false;
     }
 
-    bool sent = false;
-    for (int i = 0; i < sequence.count(); ++i) {
 #if QT_CONFIG(wayland)
-        sent = sendViaKWinFakeInput(sequence[i]) || sent;
+    return sendViaKWinFakeInput(sequence);
+#else
+    return false;
 #endif
-    }
-    return sent;
 }
 
 #include "moc_menushortcutsender.cpp"
