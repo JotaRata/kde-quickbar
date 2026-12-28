@@ -17,7 +17,16 @@ every imported submenu action. It also:
 - guards against recursion while a patch is being applied;
 - lets an active patch replace the whole menu through `providesMenu()` and
   `createMenu()`, owning it for the model and falling back to the importer if
-  the provider returns nothing.
+  the provider returns nothing;
+- lets a patch opt out of eager menu announcements through `announcesMenus()`
+  when the exporter misinterprets the DBusMenu `"opened"` event (Firefox-based
+  apps such as Zotero and Firefox then re-export the menubar in a loop). Eager
+  updates only refresh layouts (recursively, so nested submenus are preloaded),
+  and opening a menu sends just the `"opened"` event;
+- lets a patch opt out of placeholder priming through `primesDynamicMenus()`.
+  Zotero builds lazy submenus on `AboutToShow`, so placeholders are primed once
+  after the preload settles. Firefox ignores `AboutToShow` and builds them from
+  `"opened"` when the user opens the menu, so priming is disabled there.
 
 Only one patch is active at a time.
 
@@ -31,6 +40,10 @@ Only one patch is active at a time.
    - `apply(QAction *)` — idempotent per-action normalization;
    - optionally `providesMenu()`/`createMenu()` if the DBusMenu export cannot
      be used at all;
+   - optionally `announcesMenus()` returning false when the exporter re-exports
+     continuously after the importer announces a menu (Firefox/Zotero);
+   - optionally `primesDynamicMenus()` returning false when the exporter does
+     not build placeholder submenus on `AboutToShow` (Firefox);
    - optionally `menuIdentity()` so a provider menu is only rebuilt when the
      underlying source changes. Keep it cheap and app-scoped (e.g. the
      process id): keying on transient window/bus objects rebuilds the whole

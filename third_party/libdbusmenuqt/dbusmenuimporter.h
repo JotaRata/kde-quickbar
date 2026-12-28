@@ -38,6 +38,24 @@ public:
      */
     QMenu *menu() const;
 
+    /**
+     * Whether updateMenu() and QMenu::aboutToShow() may send DBusMenu
+     * announcements. Disable for Firefox-family exporters (Zotero): they keep
+     * re-exporting the menubar while an announced menu is considered open.
+     * When disabled, eager updates only refresh the layout and opening a menu
+     * sends just the "opened" event (Firefox's popupshowing trigger).
+     */
+    void setAnnouncesMenus(bool announces);
+
+    /**
+     * Whether to build submenus that the exporter leaves as a placeholder
+     * (Firefox-family apps such as Zotero build Columns/Sort By popups only
+     * from popupshowing). Priming sends one AboutToShow per placeholder before
+     * the user opens anything and re-imports the tree, so menus are populated
+     * with stable ids by the time they are shown.
+     */
+    void setPrimesDynamicMenus(bool primes);
+
 public Q_SLOTS:
     /**
      * Load the menu

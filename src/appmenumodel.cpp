@@ -880,6 +880,7 @@ void AppMenuModel::clearApplicationMenu()
     m_serviceWatcher->setWatchedServices({});
     m_importer.reset();
     m_menu.clear();
+    m_rootMenuActions.clear();
     Q_EMIT modelNeedsUpdate();
 }
 
@@ -1794,6 +1795,20 @@ QVariant AppMenuModel::data(const QModelIndex &index, int role) const
     return {};
 }
 
+void AppMenuModel::configureImporter(KDBusMenuImporter *importer)
+{
+    if (!importer) {
+        return;
+    }
+    // Firefox-family exporters (Zotero, Firefox) re-export the menubar or
+    // renumber every item id when a menu is announced. Their patches make the
+    // importer refresh layouts without announcing menus.
+    const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+    importer->setAnnouncesMenus(announceMenus);
+    importer->setPrimesDynamicMenus(!announceMenus
+                                    && (!m_activeAppPatch || m_activeAppPatch->primesDynamicMenus()));
+}
+
 void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QString &menuObjectPath)
 {
     if (m_serviceName == serviceName && m_menuObjectPath == menuObjectPath) {
@@ -1806,6 +1821,9 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
                 rebuildAppPatchMenu();
             }
         } else if (m_importer) {
+            // The active task may report its app id a moment after activation,
+            // so a patch can become active while the same importer is reused.
+            configureImporter(m_importer.get());
             QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
         }
         return;
@@ -1855,8 +1873,14 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
         releaseAppPatchMenu();
         m_importer = std::make_unique<KDBusMenuImporter>(serviceName, menuObjectPath);
+        configureImporter(m_importer.get());
         m_menu = m_importer->menu();
-        QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        // The importer constructor already fetched the root layout. With
+        // announcements disabled (Firefox-family apps), that fetch recursively
+        // preloads every submenu, so a queued update would only duplicate it.
+        if (!m_activeAppPatch || m_activeAppPatch->announcesMenus()) {
+            QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        }
 
         connect(m_importer.get(), &DBusMenuImporter::menuUpdated, this, [this](QMenu *menu) {
             QMenu *currentImporterMenu = m_importer ? m_importer->menu() : nullptr;
@@ -1890,29 +1914,49 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
             // cache first layer of sub menus, which we'll be popping up
             const auto actions = m_menu->actions();
+            const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+            QList<QPointer<QAction>> rootActions;
+            rootActions.reserve(actions.size());
             for (QAction *a : actions) {
-                // signal dataChanged when the action changes
-                connect(a, &QAction::changed, this, [this, a] {
-                    if (m_menuAvailable && m_menu) {
-                        const int actionIdx = m_menu->actions().indexOf(a);
-                        if (actionIdx > -1) {
-                            const QModelIndex modelIdx = index(actionIdx, 0);
-                            Q_EMIT dataChanged(modelIdx, modelIdx);
+                rootActions << a;
+                // Connect once per action: root refreshes can happen on every
+                // menu opening (Firefox renumbers ids), and duplicate
+                // connections would multiply dataChanged and reset emissions.
+                if (!m_rootMenuActions.contains(a)) {
+                    // signal dataChanged when the action changes
+                    connect(a, &QAction::changed, this, [this, a] {
+                        if (m_menuAvailable && m_menu) {
+                            const int actionIdx = m_menu->actions().indexOf(a);
+                            if (actionIdx > -1) {
+                                const QModelIndex modelIdx = index(actionIdx, 0);
+                                Q_EMIT dataChanged(modelIdx, modelIdx);
+                            }
                         }
-                    }
-                });
+                    });
 
-                connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+                    connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+                }
 
-                if (a->menu()) {
+                // Firefox-family importers preload recursively on their own;
+                // announcing every submenu here would make Zotero re-export
+                // the menubar continuously.
+                if (announceMenus && a->menu()) {
                     m_importer->updateMenu(a->menu());
                 }
             }
+            const bool rootActionsChanged = rootActions != m_rootMenuActions;
+            m_rootMenuActions = rootActions;
 
             applyActiveAppPatch();
 
             setMenuAvailable(true);
-            Q_EMIT modelNeedsUpdate();
+            // A model reset rebuilds the views and QuickBarApplet hides its
+            // open menu on modelReset. Firefox renumbers every id when a lazy
+            // popup opens, which refreshes the root layout without changing
+            // its actions, so only reset when the top-level items changed.
+            if (rootActionsChanged) {
+                Q_EMIT modelNeedsUpdate();
+            }
         });
 
         // The importer emits menuUpdated() for every submenu layout refresh,

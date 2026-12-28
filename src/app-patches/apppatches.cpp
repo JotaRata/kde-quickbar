@@ -6,11 +6,15 @@
 
 #include "apppatches.h"
 
+#include "firefox/firefoxmenupatch.h"
 #include "unity/unitymenupatch.h"
+#include "zotero/zoteromenupatch.h"
 
 std::vector<std::unique_ptr<AppMenuPatch>> createAppMenuPatches()
 {
     std::vector<std::unique_ptr<AppMenuPatch>> patches;
     patches.emplace_back(std::make_unique<UnityMenuPatch>());
+    patches.emplace_back(std::make_unique<FirefoxMenuPatch>());
+    patches.emplace_back(std::make_unique<ZoteroMenuPatch>());
     return patches;
 }

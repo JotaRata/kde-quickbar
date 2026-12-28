@@ -99,6 +99,11 @@ QPointer<QDBusServiceWatcher> QuickBarApplet::s_serviceWatcher;
 
 namespace
 {
+// Property libdbusmenuqt sets on every action it imports. A menu whose menu
+// action carries it is owned by the DBusMenu importer and expects
+// aboutToShow() to announce the menu to the application.
+constexpr auto DBusMenuIdProperty = "_dbusmenu_id";
+
 QString viewService()
 {
     return QStringLiteral("org.kde.kappmenuview");
@@ -840,11 +845,20 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_sourceMenu = actionMenu;
             auto menuAction = m_sourceMenu->menuAction();
+            const bool importedMenu = menuAction && menuAction->property(DBusMenuIdProperty).isValid();
             for (QAction *action : m_sourceMenu->actions()) {
                 m_sourceMenu->removeAction(action);
                 m_currentMenu->addAction(action);
             }
             if (menuAction) {
+                if (importedMenu) {
+                    // The proxy is about to replace the action's menu, so the
+                    // imported source menu never receives aboutToShow().
+                    // Announce it now, while QMenu::menuAction() still is the
+                    // imported action (Firefox builds bookmark, history and
+                    // container-tab popups from the "opened" event it sends).
+                    Q_EMIT m_sourceMenu->aboutToShow();
+                }
                 menuAction->setMenu(m_currentMenu);
             }
         } else {
