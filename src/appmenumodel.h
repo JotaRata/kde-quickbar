@@ -288,6 +288,9 @@ private:
     QPointer<QMenu> m_menu;
     QPointer<QAction> m_searchAction;
     QList<QPointer<QAction>> m_currentSearchActions;
+    // Top-level actions last seen in m_menu, so a layout refresh that only
+    // re-keys actions does not reset the model and close an open popup.
+    QList<QPointer<QAction>> m_rootMenuActions;
 
     bool m_hasActiveWindow = false;
 
