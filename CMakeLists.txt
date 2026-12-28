@@ -4,6 +4,7 @@ project(quickbar VERSION 1.13 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Must be set before any Qt6 component that pulls in Qt6Qml (e.g. Quick)
 set(QT_MAJOR_VERSION 6)
@@ -22,7 +23,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core)
 find_package(Qt6 REQUIRED COMPONENTS Widgets WidgetsPrivate Quick DBus)
 find_package(X11 QUIET COMPONENTS Xtst)
 # Plasma::Plasma links KF6::ConfigCore, KF6::CoreAddons, etc. — find them before Plasma
-find_package(KF6 REQUIRED COMPONENTS Config CoreAddons I18n Service WindowSystem)
+# KStandardAction (desktop menu Redo) lives in KConfigWidgets.
+find_package(KF6 REQUIRED COMPONENTS Config ConfigWidgets CoreAddons I18n Service WindowSystem)
 # Desktop menu: Places model (KFilePlacesModel), URL opener (KIO::OpenUrlJob)
 # and its error-dialog delegate. Distributions package KIO's component
 # targets under the single umbrella config (KF6KIO).
@@ -59,6 +61,17 @@ plasma_add_applet(org.quickbar.globalmenu
         src/quickbarapplet.h
         src/appmenumodel.cpp
         src/appmenumodel.h
+        src/app-patches/appmenupatch.h
+        src/app-patches/apppatches.cpp
+        src/app-patches/apppatches.h
+        src/app-patches/firefox/firefoxmenupatch.cpp
+        src/app-patches/firefox/firefoxmenupatch.h
+        src/app-patches/unity/unitymenupatch.cpp
+        src/app-patches/unity/unitymenupatch.h
+        src/app-patches/unity/unitygmenuprovider.cpp
+        src/app-patches/unity/unitygmenuprovider.h
+        src/app-patches/zotero/zoteromenupatch.cpp
+        src/app-patches/zotero/zoteromenupatch.h
         src/genericmenu.cpp
         src/genericmenu.h
         src/windowmenu.cpp
@@ -105,6 +118,7 @@ target_link_libraries(org.quickbar.globalmenu PRIVATE
     Plasma::Activities
     KF6::I18n
     KF6::ConfigCore
+    KF6::ConfigWidgets
     KF6::Service
     KF6::WindowSystem
     KF6::KIOFileWidgets

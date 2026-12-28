@@ -16,3 +16,5 @@ po/*.mo
 /build_user/.qt
 /build_user
 AGENTS.md
+graphify-out/
+opencode.json

@@ -6,6 +6,7 @@
 */
 
 #include "appmenumodel.h"
+#include "app-patches/apppatches.h"
 #include "kwinscripts.h"
 #include "quickbarapplet.h"
 
@@ -25,6 +26,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QMenu>
+#include <QSet>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QUuid>
@@ -104,6 +106,7 @@ AppMenuModel::AppMenuModel(QObject *parent)
     , m_tasksModel(new TaskManager::TasksModel(this))
     , m_shortcutBridge(new MenuShortcutBridge(m_tasksModel, this))
     , m_serviceWatcher(new QDBusServiceWatcher(this))
+    , m_appPatches(createAppMenuPatches())
 {
     m_tasksModel->setFilterByScreen(!m_allScreens);
     connect(m_tasksModel, &TaskManager::TasksModel::activeTaskChanged, this, &AppMenuModel::onActiveWindowChanged);
@@ -591,6 +594,7 @@ void AppMenuModel::onActiveWindowChanged()
     };
 
     const QModelIndex activeTaskIndex = m_tasksModel->activeTask();
+    updateActiveAppPatch(activeTaskIndex);
     updateAppNameAndIcon(activeTaskIndex);
     refreshActiveWindowMaximized();
     setHasActiveWindow(activeTaskIndex.isValid());
@@ -631,10 +635,243 @@ bool AppMenuModel::shouldUseGenericMenu(const QModelIndex &activeTaskIndex) cons
     return true;
 }
 
+void AppMenuModel::updateActiveAppPatch(const QModelIndex &index)
+{
+    m_activeAppPatch = nullptr;
+    if (!index.isValid()) {
+        return;
+    }
+
+    auto normalized = [](const QString &value) {
+        QString out = value.trimmed();
+        if (out.endsWith(QLatin1String(".desktop"), Qt::CaseInsensitive)) {
+            out.chop(8);
+        }
+        return out.toLower();
+    };
+
+    const QVariantList winIds = m_tasksModel->data(index, TaskManager::AbstractTasksModel::WinIdList).toList();
+    quintptr windowId = 0;
+    if (!winIds.isEmpty()) {
+        bool numericId = false;
+        const auto value = winIds.first().toString().toULongLong(&numericId, 0);
+        if (numericId) {
+            windowId = static_cast<quintptr>(value);
+        }
+    }
+
+    m_patchContext = AppMenuPatchContext{
+        normalized(m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppId).toString()),
+        normalized(m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppName).toString()),
+        normalized(m_tasksModel->data(index, TaskManager::AbstractTasksModel::GenericName).toString()),
+        windowId,
+        m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppPid).toUInt(),
+    };
+
+    for (const auto &patch : m_appPatches) {
+        if (patch->matches(m_patchContext)) {
+            m_activeAppPatch = patch.get();
+            return;
+        }
+    }
+}
+
+void AppMenuModel::applyActiveAppPatch()
+{
+    if (!m_activeAppPatch || !m_menu || m_applyingAppPatch) {
+        return;
+    }
+
+    m_applyingAppPatch = true;
+    QSet<QMenu *> visited;
+    const auto topLevelActions = m_menu->actions();
+    for (QAction *action : topLevelActions) {
+        if (action && action->menu()) {
+            applyAppPatchToMenu(action->menu(), visited);
+        }
+    }
+    m_applyingAppPatch = false;
+}
+
+void AppMenuModel::rebuildAppPatchMenu()
+{
+    // Rebuilding frees the current tree. FullView borrows its submenus
+    // directly, so never do it while one is showing: the popup would be
+    // orphaned and the next button press could open a second one next to it.
+    if (hasVisibleAppPatchMenu()) {
+        m_appPatchRebuildPending = true;
+        return;
+    }
+    m_appPatchRebuildPending = false;
+
+    QMenu *menu = m_activeAppPatch ? m_activeAppPatch->createMenu(m_patchContext, this) : nullptr;
+    if (!menu || menu->isEmpty()) {
+        delete menu;
+        return;
+    }
+
+    installAppPatchMenu(menu);
+}
+
+bool AppMenuModel::hasVisibleAppPatchMenu() const
+{
+    if (!m_appPatchMenu) {
+        return false;
+    }
+    if (m_appPatchMenu->isVisible()) {
+        return true;
+    }
+    const auto submenus = m_appPatchMenu->findChildren<QMenu *>();
+    for (const QMenu *submenu : submenus) {
+        if (submenu->isVisible()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AppMenuModel::scheduleAppPatchRebuild()
+{
+    if (!m_appPatchRebuildPending) {
+        return;
+    }
+    // aboutToHide() is emitted before the popup is actually hidden, so check
+    // again once the event has unwound. Nested submenus close individually;
+    // the last one to hide triggers the next attempt.
+    QTimer::singleShot(0, this, [this] {
+        if (!m_appPatchRebuildPending || !m_usingAppPatchMenu || !m_activeAppPatch) {
+            return;
+        }
+        rebuildAppPatchMenu();
+    });
+}
+
+void AppMenuModel::releaseAppPatchMenu()
+{
+    m_appPatchRebuildPending = false;
+    m_appPatchMenuIdentity.clear();
+    if (QMenu *menu = m_appPatchMenu.release()) {
+        // QuickBar may still be showing one of these menus (FullView borrows
+        // the provider's top-level submenu directly). Move the whole tree out
+        // of the old root before deleting it, so a mid-popup rebuild cannot
+        // free the visible menu; orphans are cleaned up with the model.
+        const QList<QAction *> actions = menu->actions();
+        for (QAction *action : actions) {
+            if (action && action->parent() == menu) {
+                action->setParent(this);
+            }
+        }
+        const auto submenus = menu->findChildren<QMenu *>();
+        for (QMenu *submenu : submenus) {
+            // QObject parent only: keep the popup alive for its lifetime.
+            submenu->QObject::setParent(this);
+        }
+        menu->deleteLater();
+    }
+}
+
+bool AppMenuModel::shouldRebuildAppPatchMenu() const
+{
+    if (!m_usingAppPatchMenu || !m_activeAppPatch || !m_activeAppPatch->providesMenu()) {
+        return false;
+    }
+    if (!m_menu || m_menu->isEmpty()) {
+        return true;
+    }
+
+    const QString currentIdentity = m_activeAppPatch->menuIdentity(m_patchContext);
+    if (currentIdentity.isEmpty()) {
+        return false;
+    }
+    return currentIdentity != m_appPatchMenuIdentity;
+}
+
+void AppMenuModel::installAppPatchMenu(QMenu *menu)
+{
+    releaseAppPatchMenu();
+    m_usingGenericMenu = false;
+    m_usingDesktopMenu = false;
+    m_usingAppPatchMenu = true;
+    m_importer.reset();
+    m_appPatchMenuIdentity = m_activeAppPatch ? m_activeAppPatch->menuIdentity(m_patchContext) : QString();
+    if (menu) {
+        // QuickBar opens the top-level action's submenu (File/Edit/...), not
+        // the root provider menu. Mark the whole tree so those submenus are
+        // borrowed directly instead of having their actions stolen into the
+        // FullView proxy (which breaks QAction triggering).
+        menu->setProperty("quickbarProviderMenu", true);
+        connect(menu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleAppPatchRebuild, Qt::UniqueConnection);
+        const auto submenus = menu->findChildren<QMenu *>();
+        for (QMenu *submenu : submenus) {
+            submenu->setProperty("quickbarProviderMenu", true);
+            connect(submenu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleAppPatchRebuild, Qt::UniqueConnection);
+        }
+    }
+    m_appPatchMenu.reset(menu);
+    m_menu = menu;
+
+    const auto actions = menu->actions();
+    for (QAction *action : actions) {
+        connect(action, &QAction::changed, this, [this, action] {
+            if (!m_menuAvailable || !m_menu) {
+                return;
+            }
+            const QList<QAction *> currentActions = m_menu->actions();
+            const int actionIdx = currentActions.indexOf(action);
+            if (actionIdx > -1) {
+                const QModelIndex modelIdx = index(actionIdx, 0);
+                Q_EMIT dataChanged(modelIdx, modelIdx);
+            }
+        });
+        connect(action, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+    }
+
+    applyActiveAppPatch();
+    setMenuAvailable(true);
+    Q_EMIT modelNeedsUpdate();
+}
+
+void AppMenuModel::applyAppPatchToMenu(QMenu *menu, QSet<QMenu *> &visited)
+{
+    if (!menu || visited.contains(menu)) {
+        return;
+    }
+    visited.insert(menu);
+
+    for (QAction *action : menu->actions()) {
+        if (!action) {
+            continue;
+        }
+
+        watchPatchedAction(action);
+        m_activeAppPatch->apply(action);
+        if (QMenu *subMenu = action->menu()) {
+            applyAppPatchToMenu(subMenu, visited);
+        }
+    }
+}
+
+void AppMenuModel::watchPatchedAction(QAction *action)
+{
+    if (!action || action->property("quickbarAppPatchWatched").toBool()) {
+        return;
+    }
+
+    action->setProperty("quickbarAppPatchWatched", true);
+    connect(action, &QAction::changed, this, [this] {
+        // An app can push a broken state again after menuUpdated(); re-apply
+        // without recursing into setEnabled()'s changed signal.
+        applyActiveAppPatch();
+    });
+}
+
 void AppMenuModel::clearApplicationMenu()
 {
     m_usingGenericMenu = false;
     m_usingDesktopMenu = false;
+    releaseAppPatchMenu();
+    m_usingAppPatchMenu = false;
+    m_activeAppPatch = nullptr;
     setMenuAvailable(false);
     setVisible(false);
 
@@ -643,6 +880,7 @@ void AppMenuModel::clearApplicationMenu()
     m_serviceWatcher->setWatchedServices({});
     m_importer.reset();
     m_menu.clear();
+    m_rootMenuActions.clear();
     Q_EMIT modelNeedsUpdate();
 }
 
@@ -1428,6 +1666,8 @@ void AppMenuModel::applyGenericMenu()
     }
 
     m_usingGenericMenu = true;
+    releaseAppPatchMenu();
+    m_usingAppPatchMenu = false;
     m_serviceName.clear();
     m_menuObjectPath.clear();
     m_serviceWatcher->setWatchedServices({});
@@ -1475,6 +1715,8 @@ void AppMenuModel::applyDesktopMenu()
 
     m_usingGenericMenu = false;
     m_usingDesktopMenu = true;
+    releaseAppPatchMenu();
+    m_usingAppPatchMenu = false;
     m_serviceName.clear();
     m_menuObjectPath.clear();
     m_serviceWatcher->setWatchedServices({});
@@ -1553,11 +1795,50 @@ QVariant AppMenuModel::data(const QModelIndex &index, int role) const
     return {};
 }
 
+void AppMenuModel::configureImporter(KDBusMenuImporter *importer)
+{
+    if (!importer) {
+        return;
+    }
+    // Firefox-family exporters (Zotero, Firefox) re-export the menubar or
+    // renumber every item id when a menu is announced. Their patches make the
+    // importer refresh layouts without announcing menus.
+    const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+    importer->setAnnouncesMenus(announceMenus);
+    importer->setPrimesDynamicMenus(!announceMenus
+                                    && (!m_activeAppPatch || m_activeAppPatch->primesDynamicMenus()));
+}
+
 void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QString &menuObjectPath)
 {
     if (m_serviceName == serviceName && m_menuObjectPath == menuObjectPath) {
-        if (m_importer) {
+        if (m_usingAppPatchMenu) {
+            // Provider menus embed their source data in QActions. Rebuild only
+            // when the provider reports a different menu identity (e.g. Unity's
+            // GMenu bus/object moved) or when no menu was built yet. FullView may
+            // borrow QActions, so keep stable menus alive.
+            if (shouldRebuildAppPatchMenu()) {
+                rebuildAppPatchMenu();
+            }
+        } else if (m_importer) {
+            // The active task may report its app id a moment after activation,
+            // so a patch can become active while the same importer is reused.
+            configureImporter(m_importer.get());
             QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        }
+        return;
+    }
+
+    // A provider-backed menu can remain valid even when the DBusMenu service
+    // or object path changes (Unity's gmenudbusmenuproxy churns those). Avoid
+    // rebuilding on every path change: that deletes borrowed QActions and makes
+    // the visible popup's items dead.
+    if (m_usingAppPatchMenu && m_activeAppPatch && m_activeAppPatch->providesMenu()) {
+        m_serviceName = serviceName;
+        m_menuObjectPath = menuObjectPath;
+        m_serviceWatcher->setWatchedServices(serviceName.isEmpty() ? QStringList{} : QStringList{m_serviceName});
+        if (shouldRebuildAppPatchMenu()) {
+            rebuildAppPatchMenu();
         }
         return;
     }
@@ -1576,13 +1857,30 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
     } else {
         m_usingGenericMenu = false;
         m_usingDesktopMenu = false;
+        m_usingAppPatchMenu = false;
         m_serviceName = serviceName;
         m_menuObjectPath = menuObjectPath;
         m_serviceWatcher->setWatchedServices(QStringList({m_serviceName}));
 
+        if (m_activeAppPatch && m_activeAppPatch->providesMenu()) {
+            QMenu *patchedMenu = m_activeAppPatch->createMenu(m_patchContext, this);
+            if (patchedMenu && !patchedMenu->isEmpty()) {
+                installAppPatchMenu(patchedMenu);
+                return;
+            }
+            delete patchedMenu;
+        }
+
+        releaseAppPatchMenu();
         m_importer = std::make_unique<KDBusMenuImporter>(serviceName, menuObjectPath);
+        configureImporter(m_importer.get());
         m_menu = m_importer->menu();
-        QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        // The importer constructor already fetched the root layout. With
+        // announcements disabled (Firefox-family apps), that fetch recursively
+        // preloads every submenu, so a queued update would only duplicate it.
+        if (!m_activeAppPatch || m_activeAppPatch->announcesMenus()) {
+            QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
+        }
 
         connect(m_importer.get(), &DBusMenuImporter::menuUpdated, this, [this](QMenu *menu) {
             QMenu *currentImporterMenu = m_importer ? m_importer->menu() : nullptr;
@@ -1616,27 +1914,57 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
 
             // cache first layer of sub menus, which we'll be popping up
             const auto actions = m_menu->actions();
+            const bool announceMenus = !m_activeAppPatch || m_activeAppPatch->announcesMenus();
+            QList<QPointer<QAction>> rootActions;
+            rootActions.reserve(actions.size());
             for (QAction *a : actions) {
-                // signal dataChanged when the action changes
-                connect(a, &QAction::changed, this, [this, a] {
-                    if (m_menuAvailable && m_menu) {
-                        const int actionIdx = m_menu->actions().indexOf(a);
-                        if (actionIdx > -1) {
-                            const QModelIndex modelIdx = index(actionIdx, 0);
-                            Q_EMIT dataChanged(modelIdx, modelIdx);
+                rootActions << a;
+                // Connect once per action: root refreshes can happen on every
+                // menu opening (Firefox renumbers ids), and duplicate
+                // connections would multiply dataChanged and reset emissions.
+                if (!m_rootMenuActions.contains(a)) {
+                    // signal dataChanged when the action changes
+                    connect(a, &QAction::changed, this, [this, a] {
+                        if (m_menuAvailable && m_menu) {
+                            const int actionIdx = m_menu->actions().indexOf(a);
+                            if (actionIdx > -1) {
+                                const QModelIndex modelIdx = index(actionIdx, 0);
+                                Q_EMIT dataChanged(modelIdx, modelIdx);
+                            }
                         }
-                    }
-                });
+                    });
 
-                connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+                    connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+                }
 
-                if (a->menu()) {
+                // Firefox-family importers preload recursively on their own;
+                // announcing every submenu here would make Zotero re-export
+                // the menubar continuously.
+                if (announceMenus && a->menu()) {
                     m_importer->updateMenu(a->menu());
                 }
             }
+            const bool rootActionsChanged = rootActions != m_rootMenuActions;
+            m_rootMenuActions = rootActions;
+
+            applyActiveAppPatch();
 
             setMenuAvailable(true);
-            Q_EMIT modelNeedsUpdate();
+            // A model reset rebuilds the views and QuickBarApplet hides its
+            // open menu on modelReset. Firefox renumbers every id when a lazy
+            // popup opens, which refreshes the root layout without changing
+            // its actions, so only reset when the top-level items changed.
+            if (rootActionsChanged) {
+                Q_EMIT modelNeedsUpdate();
+            }
+        });
+
+        // The importer emits menuUpdated() for every submenu layout refresh,
+        // but the handler above only accepts the root menu. Submenus are
+        // populated lazily on aboutToShow(), so without this second hook app
+        // patches never see their actions.
+        connect(m_importer.get(), &DBusMenuImporter::menuUpdated, this, [this] {
+            applyActiveAppPatch();
         });
 
         connect(m_importer.get(), &DBusMenuImporter::actionActivationRequested, this, [this](QAction *action) {

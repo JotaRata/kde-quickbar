@@ -10,6 +10,7 @@
 
 #include <QAction>
 #include <QDBusConnection>
+#include <QDebug>
 #include <QDBusConnectionInterface>
 #include <QDBusServiceWatcher>
 #include <QGuiApplication>
@@ -26,6 +27,7 @@
 #include <QTimer>
 #include <QTimerEvent>
 #include <QWheelEvent>
+#include <QWidgetAction>
 #include <QWindow>
 #include <QtWidgets/private/qmenu_p.h>
 #include <KConfigGroup>
@@ -97,6 +99,11 @@ QPointer<QDBusServiceWatcher> QuickBarApplet::s_serviceWatcher;
 
 namespace
 {
+// Property libdbusmenuqt sets on every action it imports. A menu whose menu
+// action carries it is owned by the DBusMenu importer and expects
+// aboutToShow() to announce the menu to the application.
+constexpr auto DBusMenuIdProperty = "_dbusmenu_id";
+
 QString viewService()
 {
     return QStringLiteral("org.kde.kappmenuview");
@@ -490,6 +497,38 @@ int QuickBarApplet::calculateMaxHeightForCells(QMenu *menu, int maxCells) const
     return totalHeight;
 }
 
+int QuickBarApplet::calculateSearchMenuMaxHeight(QMenu *menu) const
+{
+    if (!menu) {
+        return 0;
+    }
+    menu->ensurePolished();
+
+    int cellHeight = 0;
+    int chromeHeight = 0;
+    for (const QAction *action : menu->actions()) {
+        if (!action->isVisible()) {
+            continue;
+        }
+        const QRect rect = menu->actionGeometry(const_cast<QAction *>(action));
+        if (qobject_cast<const QWidgetAction *>(action)) {
+            chromeHeight += rect.height() > 0 ? rect.height() : menu->fontMetrics().height() + 12;
+        } else if (action->isSeparator()) {
+            chromeHeight += rect.height() > 0 ? rect.height() : 6;
+        } else if (cellHeight <= 0 && rect.height() > 0) {
+            cellHeight = rect.height();
+        }
+    }
+    if (cellHeight <= 0) {
+        cellHeight = menu->fontMetrics().height() + 12;
+    }
+
+    QStyle *style = menu->style();
+    const int vmargin = style ? style->pixelMetric(QStyle::PM_MenuVMargin, nullptr, menu) : 2;
+    const int fw = style ? style->pixelMetric(QStyle::PM_MenuPanelWidth, nullptr, menu) : 2;
+    return chromeHeight + m_maxMenuCells * cellHeight + (vmargin + fw) * 2;
+}
+
 int QuickBarApplet::totalContentHeight(QMenu *menu) const
 {
     if (!menu) {
@@ -746,6 +785,7 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
     QMenu *actionMenu = createMenu(idx);
     if (actionMenu) {
         const bool isSearchMenu = actionMenu->property(AppMenuModel::SearchMenuProperty).toBool();
+        const bool isProviderMenu = actionMenu->property("quickbarProviderMenu").toBool();
         // this is a workaround where Qt will fail to realize a mouse has been released
         // this happens if a window which does not accept focus spawns a new window that takes focus and X grab
         // whilst the mouse is depressed
@@ -760,7 +800,10 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
         };
 
-        if (view() == FullView && !isSearchMenu) {
+        // Provider menus (e.g. Unity GMenu fallback) are owned by the model.
+        // Borrow them directly: stealing their actions into the FullView proxy
+        // breaks QAction triggering for top-level items.
+        if (view() == FullView && !isSearchMenu && !isProviderMenu) {
             if (!m_currentMenu || !m_ownsCurrentMenu) {
                 // Fresh state or returning from CompactView/the borrowed
                 // search menu, whose pointers must never be reused as the
@@ -802,11 +845,20 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_sourceMenu = actionMenu;
             auto menuAction = m_sourceMenu->menuAction();
+            const bool importedMenu = menuAction && menuAction->property(DBusMenuIdProperty).isValid();
             for (QAction *action : m_sourceMenu->actions()) {
                 m_sourceMenu->removeAction(action);
                 m_currentMenu->addAction(action);
             }
             if (menuAction) {
+                if (importedMenu) {
+                    // The proxy is about to replace the action's menu, so the
+                    // imported source menu never receives aboutToShow().
+                    // Announce it now, while QMenu::menuAction() still is the
+                    // imported action (Firefox builds bookmark, history and
+                    // container-tab popups from the "opened" event it sends).
+                    Q_EMIT m_sourceMenu->aboutToShow();
+                }
                 menuAction->setMenu(m_currentMenu);
             }
         } else {
@@ -817,6 +869,15 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             // actions, return them back to the model first — otherwise the
             // source submenu is left empty and the next FullView use reads
             // freed/corrupted state and crashes.
+
+            // Each borrowed menu is its own popup window. Close the previous
+            // one before showing the next: two stacked popups cannot both
+            // hold the Wayland grab, so the new menu ends up unresponsive and
+            // the old one stays on screen next to it.
+            if (!m_ownsCurrentMenu && m_currentMenu && m_currentMenu != actionMenu && m_currentMenu->isVisible()) {
+                m_currentMenu->hide();
+            }
+
             restoreStolenActions();
             if (m_ownsCurrentMenu && m_currentMenu) {
                 QMenu *proxy = m_currentMenu.data();
@@ -841,6 +902,11 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_sourceMenu = actionMenu;
             m_ownsCurrentMenu = false;
+            // Borrowed menus can be dismissed by the user (click elsewhere,
+            // Escape, compositor popup_done) without QuickBar knowing. Track
+            // it like the FullView proxy so currentIndex is reset and the
+            // same bar button can open the menu again.
+            connect(m_currentMenu, &QMenu::aboutToHide, this, &QuickBarApplet::onMenuAboutToHide, Qt::UniqueConnection);
         }
 
         QTimer::singleShot(0, ctx, ungrabMouseHack);
@@ -919,6 +985,8 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             m_currentMenu->removeEventFilter(this);
             m_currentMenu->installEventFilter(this);
+            m_currentMenu->winId(); // create window handle
+            m_currentMenu->windowHandle()->setTransientParent(ctx->window());
             m_currentMenu->popup(pos);
 
             auto d = QMenuPrivate::get(m_currentMenu.data());
@@ -932,7 +1000,6 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
             }
             clampActionRects(m_currentMenu.data());
             hookSubmenus(m_currentMenu.data());
-            connect(actionMenu, &QMenu::aboutToHide, this, &QuickBarApplet::onMenuAboutToHide, Qt::UniqueConnection);
         }
 
         if (auto *lineEdit = m_currentMenu->findChild<QLineEdit *>()) {
@@ -978,6 +1045,16 @@ bool QuickBarApplet::eventFilter(QObject *watched, QEvent *event)
         QScreen *screen = menu->screen();
         if (!screen) {
             screen = QGuiApplication::primaryScreen();
+        }
+        if (m_maxMenuCells > 0) {
+            int maxHeight = calculateSearchMenuMaxHeight(menu);
+            if (screen) {
+                maxHeight = qMin(maxHeight, screen->availableGeometry().height() - 20);
+            }
+            maxHeight = qMin(maxHeight, menu->maximumHeight());
+            if (maxHeight > 0 && menu->maximumHeight() != maxHeight) {
+                menu->setMaximumHeight(maxHeight);
+            }
         }
         if (screen) {
             const QRect available = screen->availableGeometry();

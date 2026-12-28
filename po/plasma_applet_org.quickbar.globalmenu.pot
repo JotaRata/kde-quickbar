@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-10 20:40-0300\n"
+"POT-Creation-Date: 2026-11-11 03:59-0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -54,23 +54,63 @@ msgctxt ""
 msgid "Screen &%1 (%2)"
 msgstr ""
 
-#: src/desktopmenu.cpp:36 src/genericmenu.cpp:31
+#: src/desktopmenu.cpp:52
+msgid "&File"
+msgstr ""
+
+#: src/desktopmenu.cpp:59 src/genericmenu.cpp:31
 msgid "&Edit"
 msgstr ""
 
-#: src/desktopmenu.cpp:40
+#: src/desktopmenu.cpp:65
+msgid "&View"
+msgstr ""
+
+#: src/desktopmenu.cpp:69
 msgid "&Places"
 msgstr ""
 
-#: src/desktopmenu.cpp:41
+#: src/desktopmenu.cpp:70
 msgid "&Network"
 msgstr ""
 
-#: src/desktopmenu.cpp:43
+#: src/desktopmenu.cpp:72
 msgid "&Tags"
 msgstr ""
 
-#: src/desktopmenu.cpp:47
+#: src/desktopmenu.cpp:75
+msgid "&New"
+msgstr ""
+
+#: src/desktopmenu.cpp:77
+msgid "&Properties"
+msgstr ""
+
+#: src/desktopmenu.cpp:103
+msgid "Open File &Manager"
+msgstr ""
+
+#: src/desktopmenu.cpp:117
+msgid "Open &Terminal"
+msgstr ""
+
+#: src/desktopmenu.cpp:115
+msgid "&Compress"
+msgstr ""
+
+#: src/desktopmenu.cpp:119 src/desktopmenu.cpp:124
+msgid "Compress to \"%1\""
+msgstr ""
+
+#: src/desktopmenu.cpp:128
+msgid "Compress to…"
+msgstr ""
+
+#: src/desktopmenu.cpp:136 src/genericmenu.cpp:39
+msgid "Select &All"
+msgstr ""
+
+#: src/desktopmenu.cpp:173
 msgid "Display Configuration"
 msgstr ""
 
@@ -92,10 +132,6 @@ msgstr ""
 
 #: src/genericmenu.cpp:37
 msgid "&Paste"
-msgstr ""
-
-#: src/genericmenu.cpp:39
-msgid "Select &All"
 msgstr ""
 
 #: src/genericmenu.cpp:41

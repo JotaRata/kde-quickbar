@@ -95,6 +95,7 @@ private:
     static constexpr int WindowMenuIndex = -2;
 
     int calculateMaxHeightForCells(QMenu *menu, int maxCells) const;
+    int calculateSearchMenuMaxHeight(QMenu *menu) const;
     int totalContentHeight(QMenu *menu) const;
     bool handleMenuWheel(QMenu *menu, QWheelEvent *e);
     void clampActionRects(QMenu *menu) const;
