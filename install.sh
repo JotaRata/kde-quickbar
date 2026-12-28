@@ -139,7 +139,8 @@ install_deps_arch() {
         kwindowsystem
         kirigami
         libx11
-        libxtst
+        wayland
+        plasma-wayland-protocols
     )
     local missing=()
     local pkg
@@ -172,7 +173,8 @@ install_deps_debian() {
         libkf6windowsystem-dev
         libkirigami-dev
         libx11-dev
-        libxtst-dev
+        libwayland-dev
+        plasma-wayland-protocols
     )
     local missing=()
     local pkg
@@ -215,7 +217,8 @@ install_deps_fedora() {
         kf6-kwindowsystem-devel
         kf6-kirigami-devel
         libX11-devel
-        libXtst-devel
+        wayland-devel
+        plasma-wayland-protocols-devel
     )
     local missing=()
     local pkg
@@ -252,7 +255,8 @@ install_deps_opensuse() {
         kf6-kwindowsystem-devel
         kf6-kirigami-devel
         libX11-devel
-        libXtst-devel
+        wayland-devel
+        plasma-wayland-protocols
     )
     local missing=()
     local pkg
@@ -278,27 +282,29 @@ Install Plasma 6 build dependencies manually, then re-run:
   Arch / CachyOS:
     sudo pacman -S --needed base-devel cmake extra-cmake-modules gcc \
       libplasma plasma-workspace qt6-base qt6-declarative \
-      kconfig kcoreaddons ki18n kitemmodels kwindowsystem kirigami libx11 libxtst
+      kconfig kcoreaddons ki18n kitemmodels kwindowsystem kirigami libx11 \
+      wayland plasma-wayland-protocols
 
   Debian / Ubuntu (Plasma 6):
     sudo apt install cmake extra-cmake-modules g++ \
       qt6-base-dev qt6-declarative-dev libplasma-dev plasma-workspace-dev \
       libkf6config-dev libkf6coreaddons-dev libkf6i18n-dev libkf6itemmodels-dev \
-      libkf6windowsystem-dev libkirigami-dev libx11-dev libxtst-dev
+      libkf6windowsystem-dev libkirigami-dev libx11-dev libwayland-dev \
+      plasma-wayland-protocols
 
   Fedora:
     sudo dnf install cmake extra-cmake-modules gcc-c++ \
       qt6-qtbase-devel qt6-qtdeclarative-devel libplasma-devel \
       plasma-workspace-devel kf6-kconfig-devel kf6-kcoreaddons-devel \
       kf6-ki18n-devel kf6-kitemmodels-devel kf6-kwindowsystem-devel kf6-kirigami-devel \
-      libX11-devel libXtst-devel
+      libX11-devel wayland-devel plasma-wayland-protocols-devel
 
   openSUSE:
     sudo zypper install -y cmake extra-cmake-modules gcc-c++ \
       qt6-base-devel qt6-declarative-devel libplasma6-devel \
       plasma6-workspace-devel kf6-kconfig-devel kf6-kcoreaddons-devel \
       kf6-ki18n-devel kf6-kitemmodels-devel kf6-kwindowsystem-devel kf6-kirigami-devel \
-      libX11-devel libXtst-devel
+      libX11-devel wayland-devel plasma-wayland-protocols
 
 See README.md and packaging/README.md for details.
 EOF

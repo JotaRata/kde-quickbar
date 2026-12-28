@@ -39,7 +39,8 @@ jobs:
             base-devel pacman-contrib cmake extra-cmake-modules gcc \
             libplasma plasma-workspace \
             qt6-base qt6-declarative \
-            kconfig kcoreaddons ki18n kitemmodels kwindowsystem kirigami
+            kconfig kcoreaddons ki18n kitemmodels kwindowsystem kirigami \
+            wayland plasma-wayland-protocols
 
       - name: CMake build (same as PKGBUILD)
         run: |
@@ -98,7 +99,7 @@ jobs:
             libplasma-devel plasma-workspace-devel \
             kf6-kconfig-devel kf6-kcoreaddons-devel kf6-ki18n-devel \
             kf6-kitemmodels-devel kf6-kwindowsystem-devel kf6-kirigami-devel \
-            libX11-devel libXtst-devel
+            libX11-devel wayland-devel plasma-wayland-protocols-devel
 
       - name: CMake build (same as RPM spec)
         run: |

@@ -104,7 +104,7 @@ void collectMenuActions(QMenu *menu, QList<QAction *> &result, QSet<QMenu *> &vi
 AppMenuModel::AppMenuModel(QObject *parent)
     : QAbstractListModel(parent)
     , m_tasksModel(new TaskManager::TasksModel(this))
-    , m_shortcutBridge(new MenuShortcutBridge(m_tasksModel, this))
+    , m_shortcutBridge(new MenuShortcutBridge(this))
     , m_serviceWatcher(new QDBusServiceWatcher(this))
     , m_appPatches(createAppMenuPatches())
 {

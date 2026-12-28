@@ -20,7 +20,8 @@ Build-Depends: debhelper-compat (= 13),
                libkf6windowsystem-dev,
                libkirigami-dev,
                libx11-dev,
-               libxtst-dev
+               libwayland-dev,
+               plasma-wayland-protocols
 
 Package: quickbar
 Architecture: any
