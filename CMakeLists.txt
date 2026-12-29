@@ -58,6 +58,7 @@ plasma_add_applet(org.quickbar.globalmenu
         qml/AppNameLabel.qml
         qml/config.qml
         qml/configGeneral.qml
+        qml/configCustomMenus.qml
         qml/configAbout.qml
     CPP_SOURCES
         src/quickbarapplet.cpp
@@ -88,6 +89,8 @@ plasma_add_applet(org.quickbar.globalmenu
         src/menushortcutsender.h
         src/kwinscripts.cpp
         src/kwinscripts.h
+        src/custommenucapture.cpp
+        src/custommenucapture.h
     RESOURCES
         main.xml
     QML_ARGS
@@ -97,6 +100,7 @@ plasma_add_applet(org.quickbar.globalmenu
             org.kde.kirigami
             org.kde.plasma.components
             org.kde.kcmutils
+            org.kde.kquickcontrols
             org.kde.plasma.configuration
 )
 

@@ -9,8 +9,8 @@ ConfigModel {
         source: "configGeneral.qml"
     }
     ConfigCategory {
-        name: i18nc("@title:window About this widget", "About")
-        icon: "help-about"
-        source: "configAbout.qml"
+        name: i18n("Custom Menus")
+        icon: "view-list-details"
+        source: "configCustomMenus.qml"
     }
 }

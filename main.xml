@@ -38,6 +38,10 @@
       <label>Margin after application name (pixels)</label>
       <default>4</default>
     </entry>
+    <entry name="customMenus" type="String">
+      <label>Custom menus configuration (JSON)</label>
+      <default>[]</default>
+    </entry>
   </group>
 
   <group name="Appearance">
