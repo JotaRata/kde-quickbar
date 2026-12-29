@@ -6,249 +6,312 @@
 
 #include "menushortcutsender.h"
 
-#include <abstracttasksmodel.h>
-#include <tasksmodel.h>
-
-#include <KWindowSystem>
-#include <KX11Extras>
 #include <QAction>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusObjectPath>
-#include <QDBusVariant>
-#include <QEventLoop>
 #include <QGuiApplication>
 #include <QKeyCombination>
-#include <QProcess>
-#include <QStandardPaths>
 #include <QTimer>
-#include <QVariantMap>
 
-#include <algorithm>
-#include <linux/input-event-codes.h>
-#include <utility>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
 
-#if QT_CONFIG(xcb)
-#include <KKeyServer>
-#include <X11/Xlib.h>
-#include <X11/keysym.h>
-#include <X11/extensions/XTest.h>
-#include <fixx11h.h>
+#include <wayland-client.h>
+
+#if QT_CONFIG(wayland)
 #include <qguiapplication_platform.h>
+
+#include "wayland-fake-input-client-protocol.h"
 #endif
 
 namespace
 {
-#if QT_CONFIG(xcb)
-Display *x11Display()
-{
-    if (!KWindowSystem::isPlatformX11()) {
-        return nullptr;
-    }
-    auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    return x11 ? x11->display() : nullptr;
-}
+#if QT_CONFIG(wayland)
+// Keysyms are XKB keysym values (not Qt key codes). The KWin fake-input
+// protocol resolves them against the compositor's current keymap.
+constexpr uint32_t keyEscape = 0xff1b;
+constexpr uint32_t keyTab = 0xff09;
+constexpr uint32_t keyIsoLeftTab = 0xfe20;
+constexpr uint32_t keyBackSpace = 0xff08;
+constexpr uint32_t keyReturn = 0xff0d;
+constexpr uint32_t keyKpEnter = 0xff8d;
+constexpr uint32_t keyInsert = 0xff63;
+constexpr uint32_t keyDelete = 0xffff;
+constexpr uint32_t keyPause = 0xff13;
+constexpr uint32_t keyPrint = 0xff61;
+constexpr uint32_t keySysReq = 0xff15;
+constexpr uint32_t keyClear = 0xff0b;
+constexpr uint32_t keyHome = 0xff50;
+constexpr uint32_t keyEnd = 0xff57;
+constexpr uint32_t keyLeft = 0xff51;
+constexpr uint32_t keyUp = 0xff52;
+constexpr uint32_t keyRight = 0xff53;
+constexpr uint32_t keyDown = 0xff54;
+constexpr uint32_t keyPageUp = 0xff55;
+constexpr uint32_t keyPageDown = 0xff56;
+constexpr uint32_t keyShiftL = 0xffe1;
+constexpr uint32_t keyControlL = 0xffe3;
+constexpr uint32_t keyCapsLock = 0xffe5;
+constexpr uint32_t keyMetaL = 0xffe7;
+constexpr uint32_t keyAltL = 0xffe9;
+constexpr uint32_t keySuperL = 0xffeb;
+constexpr uint32_t keyAltGr = 0xfe03;
+constexpr uint32_t keyMenu = 0xff67;
+constexpr uint32_t keyHelp = 0xff6a;
+constexpr uint32_t keyF1 = 0xffbe;
+constexpr uint32_t keyF35 = 0xffe0;
 
-void fakeKey(Display *display, int keyCode, bool press)
-{
-    XTestFakeKeyEvent(display, keyCode, press, CurrentTime);
-    XFlush(display);
-}
-
-void sendKeyQt(Display *display, int keyQt)
-{
-    uint modMask = 0;
-    if (!KKeyServer::keyQtToModX(keyQt, &modMask)) {
-        modMask = 0;
-    }
-
-    const QList<int> codes = KKeyServer::keyQtToCodeXs(keyQt);
-    if (codes.isEmpty()) {
-        return;
-    }
-
-    if (modMask & KKeyServer::modXShift()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Shift_L), true);
-    }
-    if (modMask & KKeyServer::modXCtrl()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Control_L), true);
-    }
-    if (modMask & KKeyServer::modXAlt()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Alt_L), true);
-    }
-    if (modMask & KKeyServer::modXMeta()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Super_L), true);
-    }
-
-    for (int code : codes) {
-        fakeKey(display, code, true);
-        fakeKey(display, code, false);
-    }
-
-    if (modMask & KKeyServer::modXMeta()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Super_L), false);
-    }
-    if (modMask & KKeyServer::modXAlt()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Alt_L), false);
-    }
-    if (modMask & KKeyServer::modXCtrl()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Control_L), false);
-    }
-    if (modMask & KKeyServer::modXShift()) {
-        fakeKey(display, XKeysymToKeycode(display, XK_Shift_L), false);
-    }
-}
-
-bool sendViaX11(const QKeyCombination &combination)
-{
-    Display *display = x11Display();
-    if (!display) {
-        return false;
-    }
-
-    KKeyServer::initializeMods();
-
-    const QList<int> codes = KKeyServer::keyQtToCodeXs(int(combination.toCombined()));
-    if (codes.isEmpty()) {
-        return false;
-    }
-
-    const WId active = KX11Extras::activeWindow();
-    if (active) {
-        KX11Extras::activateWindow(active);
-    }
-
-    sendKeyQt(display, int(combination.toCombined()));
-    return true;
-}
-#endif
-
-QString qtKeyToWtypeName(Qt::Key key)
+uint32_t keysymForQtKey(Qt::Key key)
 {
     if (key >= Qt::Key_A && key <= Qt::Key_Z) {
-        return QString(QChar('a' + (key - Qt::Key_A)));
-    }
-    if (key >= Qt::Key_0 && key <= Qt::Key_9) {
-        return QString(QChar('0' + (key - Qt::Key_0)));
+        // Qt::Key_A..Z are uppercase enum values regardless of whether Shift
+        // is part of the shortcut. Send the unshifted keysym and let the
+        // modifier presses decide the resulting character.
+        return 0x61u + static_cast<uint32_t>(key - Qt::Key_A);
     }
     if (key >= Qt::Key_F1 && key <= Qt::Key_F35) {
-        return QStringLiteral("F%1").arg(1 + (key - Qt::Key_F1));
+        return keyF1 + static_cast<uint32_t>(key - Qt::Key_F1);
+    }
+
+    const auto code = static_cast<uint32_t>(key);
+    if (code >= 0x20u && code <= 0x7eu) {
+        return code;
     }
 
     switch (key) {
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
-        return QStringLiteral("Return");
     case Qt::Key_Escape:
-        return QStringLiteral("Escape");
+        return keyEscape;
     case Qt::Key_Tab:
-        return QStringLiteral("Tab");
+        return keyTab;
+    case Qt::Key_Backtab:
+        return keyIsoLeftTab;
     case Qt::Key_Backspace:
-        return QStringLiteral("BackSpace");
-    case Qt::Key_Delete:
-        return QStringLiteral("Delete");
+        return keyBackSpace;
+    case Qt::Key_Return:
+        return keyReturn;
+    case Qt::Key_Enter:
+        return keyKpEnter;
     case Qt::Key_Insert:
-        return QStringLiteral("Insert");
+        return keyInsert;
+    case Qt::Key_Delete:
+        return keyDelete;
+    case Qt::Key_Pause:
+        return keyPause;
+    case Qt::Key_Print:
+        return keyPrint;
+    case Qt::Key_SysReq:
+        return keySysReq;
+    case Qt::Key_Clear:
+        return keyClear;
     case Qt::Key_Home:
-        return QStringLiteral("Home");
+        return keyHome;
     case Qt::Key_End:
-        return QStringLiteral("End");
-    case Qt::Key_PageUp:
-        return QStringLiteral("Page_Up");
-    case Qt::Key_PageDown:
-        return QStringLiteral("Page_Down");
+        return keyEnd;
     case Qt::Key_Left:
-        return QStringLiteral("Left");
-    case Qt::Key_Right:
-        return QStringLiteral("Right");
+        return keyLeft;
     case Qt::Key_Up:
-        return QStringLiteral("Up");
+        return keyUp;
+    case Qt::Key_Right:
+        return keyRight;
     case Qt::Key_Down:
-        return QStringLiteral("Down");
-    case Qt::Key_Space:
-        return QStringLiteral("space");
-    case Qt::Key_Plus:
-        return QStringLiteral("plus");
-    case Qt::Key_Minus:
-        return QStringLiteral("minus");
-    case Qt::Key_Equal:
-        return QStringLiteral("equal");
-    case Qt::Key_Comma:
-        return QStringLiteral("comma");
-    case Qt::Key_Period:
-        return QStringLiteral("period");
-    case Qt::Key_Slash:
-        return QStringLiteral("slash");
-    case Qt::Key_Backslash:
-        return QStringLiteral("backslash");
-    case Qt::Key_BracketLeft:
-        return QStringLiteral("bracketleft");
-    case Qt::Key_BracketRight:
-        return QStringLiteral("bracketright");
-    case Qt::Key_Semicolon:
-        return QStringLiteral("semicolon");
-    case Qt::Key_Apostrophe:
-        return QStringLiteral("apostrophe");
-    case Qt::Key_QuoteLeft:
-        return QStringLiteral("grave");
+        return keyDown;
+    case Qt::Key_PageUp:
+        return keyPageUp;
+    case Qt::Key_PageDown:
+        return keyPageDown;
+    case Qt::Key_Shift:
+        return keyShiftL;
+    case Qt::Key_Control:
+        return keyControlL;
+    case Qt::Key_Meta:
+        return keyMetaL;
+    case Qt::Key_Alt:
+        return keyAltL;
+    case Qt::Key_AltGr:
+        return keyAltGr;
+    case Qt::Key_CapsLock:
+        return keyCapsLock;
+    case Qt::Key_Menu:
+        return keyMenu;
+    case Qt::Key_Help:
+        return keyHelp;
     default:
-        return {};
+        return 0;
     }
 }
 
-bool sendViaWtype(const QKeyCombination &combination)
+struct KWinFakeInputState {
+    wl_display *display = nullptr;
+    wl_registry *registry = nullptr;
+    org_kde_kwin_fake_input *fakeInput = nullptr;
+};
+
+KWinFakeInputState &kwinFakeInputState()
 {
-    const QString wtype = QStandardPaths::findExecutable(QStringLiteral("wtype"));
-    if (wtype.isEmpty()) {
-        return false;
-    }
-
-    const int combined = int(combination.toCombined());
-    const auto mods = Qt::KeyboardModifiers(combined & Qt::KeyboardModifierMask);
-    const auto key = static_cast<Qt::Key>(combined & ~Qt::KeyboardModifierMask);
-
-    const QString keyName = qtKeyToWtypeName(key);
-    if (keyName.isEmpty()) {
-        return false;
-    }
-
-    QStringList args;
-    if (mods & Qt::ControlModifier) {
-        args << QStringLiteral("-M") << QStringLiteral("ctrl");
-    }
-    if (mods & Qt::AltModifier) {
-        args << QStringLiteral("-M") << QStringLiteral("alt");
-    }
-    if (mods & Qt::MetaModifier) {
-        args << QStringLiteral("-M") << QStringLiteral("super");
-    }
-    if (mods & Qt::ShiftModifier) {
-        args << QStringLiteral("-M") << QStringLiteral("shift");
-    }
-    args << QStringLiteral("-k") << keyName;
-
-    return QProcess::startDetached(wtype, args);
+    // Intentionally process-lifetime: the proxies belong to Qt's Wayland
+    // connection, which is torn down when QGuiApplication exits. Destroying
+    // them from a static destructor could touch an already-disconnected
+    // display.
+    static KWinFakeInputState state;
+    return state;
 }
 
-bool sendCombination(const QKeyCombination &combination)
+void onRegistryGlobal(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t version)
 {
-    if (KWindowSystem::isPlatformWayland()) {
-        return sendViaWtype(combination);
+    auto *state = static_cast<KWinFakeInputState *>(data);
+    if (!state || state->fakeInput || std::strcmp(interface, org_kde_kwin_fake_input_interface.name) != 0) {
+        return;
+    }
+    // KWaylandClient's FakeInput wrapper caps at v4 (no keyboard_keysym), so
+    // bind the protocol directly at v6 on Qt's Wayland connection.
+    if (version < ORG_KDE_KWIN_FAKE_INPUT_KEYBOARD_KEYSYM_SINCE_VERSION) {
+        return;
     }
 
-#if QT_CONFIG(xcb)
-    if (KWindowSystem::isPlatformX11() && sendViaX11(combination)) {
-        return true;
+    state->fakeInput = static_cast<org_kde_kwin_fake_input *>(
+        wl_registry_bind(registry, name, &org_kde_kwin_fake_input_interface,
+                         ORG_KDE_KWIN_FAKE_INPUT_KEYBOARD_KEYSYM_SINCE_VERSION));
+    if (!state->fakeInput) {
+        return;
     }
+    org_kde_kwin_fake_input_authenticate(state->fakeInput,
+                                         "QuickBar",
+                                         "Forward QuickBar generic menu shortcuts to the active application");
+}
+
+void onRegistryGlobalRemove(void *, wl_registry *, uint32_t)
+{
+}
+
+const wl_registry_listener registryListener = {
+    onRegistryGlobal,
+    onRegistryGlobalRemove,
+};
+
+void initializeWaylandFakeInput()
+{
+    KWinFakeInputState &state = kwinFakeInputState();
+    if (state.registry || !qGuiApp) {
+        return;
+    }
+
+    auto *wayland = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    if (!wayland) {
+        return;
+    }
+    wl_display *display = wayland->display();
+    if (!display) {
+        return;
+    }
+
+    state.display = display;
+    state.registry = wl_display_get_registry(display);
+    if (!state.registry) {
+        state.display = nullptr;
+        return;
+    }
+    wl_registry_add_listener(state.registry, &registryListener, &state);
+    // The Qt Wayland event loop dispatches the registry global events on the
+    // default queue. Flushing here makes the bind request reach KWin promptly.
+    wl_display_flush(display);
+}
+
+void sendKeysym(KWinFakeInputState &state, uint32_t keysym, uint32_t keyState)
+{
+    org_kde_kwin_fake_input_keyboard_keysym(state.fakeInput, keysym, keyState);
+}
+
+bool sendCombinationNow(KWinFakeInputState &state, const QKeyCombination &combination)
+{
+    const uint32_t keysym = keysymForQtKey(combination.key());
+    if (!keysym) {
+        return false;
+    }
+
+    struct ModifierKey {
+        Qt::KeyboardModifier modifier;
+        uint32_t keysym;
+    };
+    static constexpr ModifierKey modifierKeys[] = {
+        {Qt::ControlModifier, keyControlL},
+        {Qt::AltModifier, keyAltL},
+        {Qt::MetaModifier, keySuperL},
+        {Qt::ShiftModifier, keyShiftL},
+    };
+
+    const Qt::KeyboardModifiers modifiers = combination.keyboardModifiers();
+    std::array<uint32_t, std::size(modifierKeys)> pressedModifiers{};
+    std::size_t pressedModifierCount = 0;
+    for (const ModifierKey &modifier : modifierKeys) {
+        if (modifiers.testFlag(modifier.modifier)) {
+            sendKeysym(state, modifier.keysym, WL_KEYBOARD_KEY_STATE_PRESSED);
+            pressedModifiers[pressedModifierCount++] = modifier.keysym;
+        }
+    }
+
+    sendKeysym(state, keysym, WL_KEYBOARD_KEY_STATE_PRESSED);
+    sendKeysym(state, keysym, WL_KEYBOARD_KEY_STATE_RELEASED);
+
+    while (pressedModifierCount > 0) {
+        sendKeysym(state, pressedModifiers[--pressedModifierCount], WL_KEYBOARD_KEY_STATE_RELEASED);
+    }
+
+    return true;
+}
+
+bool sendSequenceNow(KWinFakeInputState &state, const QKeySequence &sequence)
+{
+    bool sent = false;
+    for (int i = 0; i < sequence.count(); ++i) {
+        sent = sendCombinationNow(state, sequence[i]) || sent;
+    }
+    if (sent) {
+        wl_display_flush(state.display);
+    }
+    return sent;
+}
+
+// QMenu already hides its popup (and queues its teardown) before triggered()
+// fires. Send the popup teardown first so KWin restores keyboard focus to the
+// active application. QtWayland only reactivates its QWindow in a
+// wl_display_sync callback, so wait briefly before injecting the keysyms;
+// otherwise Qt clients process the keys while focusWindow() is still null and
+// drop shortcuts such as QML/Kirigami Edit actions.
+constexpr int shortcutDispatchDelayMs = 50;
+
+bool sendViaKWinFakeInput(const QKeySequence &sequence)
+{
+    KWinFakeInputState &state = kwinFakeInputState();
+    if (!state.fakeInput || sequence.isEmpty()) {
+        return false;
+    }
+
+    bool supported = false;
+    for (int i = 0; i < sequence.count(); ++i) {
+        if (keysymForQtKey(sequence[i].key())) {
+            supported = true;
+            break;
+        }
+    }
+    if (!supported) {
+        return false;
+    }
+
+    wl_display_flush(state.display);
+    QTimer::singleShot(shortcutDispatchDelayMs, qApp, [sequence] {
+        sendSequenceNow(kwinFakeInputState(), sequence);
+    });
+    return true;
+}
 #endif
-    return sendViaWtype(combination);
-}
 } // namespace
 
-MenuShortcutBridge::MenuShortcutBridge(TaskManager::TasksModel *tasksModel, QObject *parent)
+MenuShortcutBridge::MenuShortcutBridge(QObject *parent)
     : QObject(parent)
-    , m_tasksModel(tasksModel)
 {
+#if QT_CONFIG(wayland)
+    initializeWaylandFakeInput();
+#endif
 }
 
 void MenuShortcutBridge::wireMenu(QMenu *menu)
@@ -264,39 +327,10 @@ void MenuShortcutBridge::wireMenu(QMenu *menu)
         }
 
         const QKeySequence shortcut = action->shortcut();
-        connect(action, &QAction::triggered, this, [this, shortcut] {
-            scheduleSend(shortcut);
+        connect(action, &QAction::triggered, this, [shortcut] {
+            MenuShortcutSender::sendToActiveWindow(shortcut);
         });
     }
-}
-
-void MenuShortcutBridge::scheduleSend(const QKeySequence &sequence)
-{
-    if (sequence.isEmpty()) {
-        return;
-    }
-
-    m_pendingSequence = sequence;
-    activateTarget();
-
-    QTimer::singleShot(100, this, &MenuShortcutBridge::sendPendingShortcut);
-}
-
-void MenuShortcutBridge::activateTarget()
-{
-    if (!m_tasksModel) {
-        return;
-    }
-
-    const QModelIndex idx = m_tasksModel->activeTask();
-    if (idx.isValid()) {
-        m_tasksModel->requestActivate(idx);
-    }
-}
-
-void MenuShortcutBridge::sendPendingShortcut()
-{
-    MenuShortcutSender::sendToActiveWindow(m_pendingSequence);
 }
 
 bool MenuShortcutSender::sendToActiveWindow(const QKeySequence &sequence)
@@ -305,11 +339,11 @@ bool MenuShortcutSender::sendToActiveWindow(const QKeySequence &sequence)
         return false;
     }
 
-    bool sent = false;
-    for (int i = 0; i < sequence.count(); ++i) {
-        sent = sendCombination(sequence[i]) || sent;
-    }
-    return sent;
+#if QT_CONFIG(wayland)
+    return sendViaKWinFakeInput(sequence);
+#else
+    return false;
+#endif
 }
 
 #include "moc_menushortcutsender.cpp"

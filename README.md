@@ -5,7 +5,7 @@ A Plasma 6+ panel widget that shows the active application's global menu (the sa
 ## Requirements
 
 - Plasma 6.5+ (KF6 / Qt6)
-- Build dependencies: `cmake`, `extra-cmake-modules`, `gcc`, `libplasma`, `plasma-workspace` (LibTaskManager), `qt6-base`, `qt6-declarative`, `kconfig`, `kcoreaddons`, `ki18n`, `kitemmodels`, `kwindowsystem`, `kirigami` (`libdbusmenuqt` is vendored)
+- Build dependencies: `cmake`, `extra-cmake-modules`, `gcc`, `libplasma`, `plasma-workspace` (LibTaskManager), `qt6-base`, `qt6-declarative`, `kconfig`, `kcoreaddons`, `ki18n`, `kitemmodels`, `kwindowsystem`, `kirigami`, `wayland`, `plasma-wayland-protocols` (`libdbusmenuqt` is vendored)
 
 ## Installation
 

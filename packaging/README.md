@@ -61,7 +61,8 @@ ln -sf packaging/debian debian
 sudo apt install devscripts debhelper cmake extra-cmake-modules \
   qt6-base-dev qt6-declarative-dev libplasma-dev plasma-workspace-dev \
   libkf6config-dev libkf6coreaddons-dev libkf6i18n-dev libkf6itemmodels-dev \
-  libkf6windowsystem-dev libkirigami-dev libx11-dev libxtst-dev
+  libkf6windowsystem-dev libkirigami-dev libx11-dev libwayland-dev \
+  plasma-wayland-protocols
 debuild -b -us -uc
 sudo apt install ../quickbar_*.deb
 rm debian   # remove symlink if you used one
@@ -78,7 +79,7 @@ sudo zypper install -y cmake extra-cmake-modules gcc-c++ \
   qt6-base-devel qt6-declarative-devel libplasma6-devel \
   plasma6-workspace-devel kf6-kconfig-devel kf6-kcoreaddons-devel \
   kf6-ki18n-devel kf6-kitemmodels-devel kf6-kwindowsystem-devel kf6-kirigami-devel \
-  libX11-devel libXtst-devel   # openSUSE (no build-deps-install plug-in needed)
+  libX11-devel wayland-devel plasma-wayland-protocols   # openSUSE (no build-deps-install plug-in needed)
 rpmbuild -ba packaging/rpm/quickbar.spec \
   --define "_sourcedir $(pwd)" \
   --define "_srcrpmdir $(pwd)/packaging/rpm" \

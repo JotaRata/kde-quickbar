@@ -17,7 +17,8 @@ Build-Depends: debhelper-compat (= 13),
                libkf6windowsystem-dev,
                libkirigami-dev,
                libx11-dev,
-               libxtst-dev,
+               libwayland-dev,
+               plasma-wayland-protocols,
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 Homepage: https://github.com/kevinbudz/quickbar

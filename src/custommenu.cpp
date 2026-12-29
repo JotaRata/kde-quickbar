@@ -1,0 +1,181 @@
+/*
+    SPDX-FileCopyrightText: 2026 QuickBar contributors
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+#include "custommenu.h"
+
+#include <QAction>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QKeySequence>
+#include <QMenu>
+#include <QRegularExpression>
+
+namespace
+{
+constexpr int maxTreeDepth = 32;
+
+CustomMenuNode parseNode(const QJsonValue &value, bool topLevel, int depth)
+{
+    const QJsonObject object = value.toObject();
+    const QString kind = object.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("separator")) {
+        // Separators are not allowed in the top-level menu bar; the caller
+        // drops them. Nested separators are kept.
+        Q_UNUSED(topLevel)
+        return CustomMenuNode{CustomMenuNode::Kind::Separator, {}, {}, {}};
+    }
+
+    if (kind == QLatin1String("menu")) {
+        CustomMenuNode node;
+        node.kind = CustomMenuNode::Kind::Menu;
+        node.label = object.value(QStringLiteral("label")).toString();
+        if (depth < maxTreeDepth) {
+            const QJsonArray children = object.value(QStringLiteral("children")).toArray();
+            node.children.reserve(children.size());
+            for (const QJsonValue &child : children) {
+                if (!child.isObject()) {
+                    continue;
+                }
+                const QString childKind = child.toObject().value(QStringLiteral("kind")).toString();
+                if (childKind != QLatin1String("menu") && childKind != QLatin1String("action")
+                    && childKind != QLatin1String("separator")) {
+                    continue;
+                }
+                node.children.append(parseNode(child, false, depth + 1));
+            }
+        }
+        return node;
+    }
+
+    if (kind == QLatin1String("action")) {
+        CustomMenuNode node;
+        node.kind = CustomMenuNode::Kind::Action;
+        node.label = object.value(QStringLiteral("label")).toString();
+        node.shortcut = object.value(QStringLiteral("shortcut")).toString();
+        return node;
+    }
+
+    return CustomMenuNode{CustomMenuNode::Kind::Separator, {}, {}, {}};
+}
+
+QVector<CustomMenuNode> parseTree(const QJsonValue &value, bool topLevel, int depth)
+{
+    QVector<CustomMenuNode> tree;
+    if (!value.isArray()) {
+        return tree;
+    }
+    const QJsonArray array = value.toArray();
+    tree.reserve(array.size());
+    for (const QJsonValue &entry : array) {
+        if (!entry.isObject() || depth > maxTreeDepth) {
+            continue;
+        }
+        const QString kind = entry.toObject().value(QStringLiteral("kind")).toString();
+        if (kind != QLatin1String("menu") && kind != QLatin1String("action")
+            && kind != QLatin1String("separator")) {
+            continue;
+        }
+        const CustomMenuNode node = parseNode(entry, topLevel, depth);
+        if (topLevel && node.kind == CustomMenuNode::Kind::Separator) {
+            continue;
+        }
+        tree.append(node);
+    }
+    return tree;
+}
+
+void populateMenu(QMenu *menu, const QVector<CustomMenuNode> &nodes)
+{
+    for (const CustomMenuNode &node : nodes) {
+        switch (node.kind) {
+        case CustomMenuNode::Kind::Separator:
+            menu->addSeparator();
+            break;
+        case CustomMenuNode::Kind::Menu: {
+            QMenu *submenu = menu->addMenu(node.label);
+            populateMenu(submenu, node.children);
+            break;
+        }
+        case CustomMenuNode::Kind::Action: {
+            QAction *action = menu->addAction(node.label);
+            if (!node.shortcut.isEmpty()) {
+                QKeySequence sequence = QKeySequence::fromString(node.shortcut, QKeySequence::PortableText);
+                if (sequence.isEmpty()) {
+                    sequence = QKeySequence::fromString(node.shortcut, QKeySequence::NativeText);
+                }
+                if (!sequence.isEmpty()) {
+                    action->setShortcut(sequence);
+                }
+            }
+            break;
+        }
+        }
+    }
+}
+} // namespace
+
+namespace CustomMenu
+{
+QVector<CustomMenuApp> parse(const QString &json)
+{
+    QVector<CustomMenuApp> apps;
+    if (json.trimmed().isEmpty()) {
+        return apps;
+    }
+
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isArray()) {
+        return apps;
+    }
+
+    const QJsonArray array = document.array();
+    apps.reserve(array.size());
+    for (const QJsonValue &value : array) {
+        if (!value.isObject()) {
+            continue;
+        }
+        const QJsonObject object = value.toObject();
+        CustomMenuApp app;
+        app.name = object.value(QStringLiteral("name")).toString();
+        app.pattern = object.value(QStringLiteral("pattern")).toString();
+        app.tree = parseTree(object.value(QStringLiteral("tree")), true, 0);
+        apps.append(app);
+    }
+    return apps;
+}
+
+bool matches(const QString &pattern, const QString &applicationName)
+{
+    if (pattern.isEmpty() || applicationName.isEmpty()) {
+        return false;
+    }
+
+    const QRegularExpression regex(pattern, QRegularExpression::CaseInsensitiveOption);
+    if (regex.isValid()) {
+        return regex.match(applicationName).hasMatch();
+    }
+    return applicationName.contains(pattern, Qt::CaseInsensitive);
+}
+
+QMenu *create(const QVector<CustomMenuNode> &tree, QWidget *parent)
+{
+    if (tree.isEmpty()) {
+        return nullptr;
+    }
+
+    auto *menu = new QMenu(parent);
+    menu->setObjectName(QStringLiteral("quickbar-custom-menu"));
+    populateMenu(menu, tree);
+    if (menu->actions().isEmpty()) {
+        delete menu;
+        return nullptr;
+    }
+    return menu;
+}
+} // namespace CustomMenu

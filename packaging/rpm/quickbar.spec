@@ -11,6 +11,7 @@ BuildRequires:  cmake
 BuildRequires:  extra-cmake-modules
 BuildRequires:  gcc-c++
 %if 0%{?suse_version}
+BuildRequires:  plasma-wayland-protocols
 BuildRequires:  qt6-base-devel
 BuildRequires:  qt6-declarative-devel
 # Needs the org.kde.plasma.configuration QML module (libplasma >= 6.5)
@@ -25,6 +26,7 @@ BuildRequires:  kf6-kirigami-devel
 %else
 BuildRequires:  qt6-qtbase-devel
 BuildRequires:  qt6-qtdeclarative-devel
+BuildRequires:  plasma-wayland-protocols-devel
 # Needs the org.kde.plasma.configuration QML module (libplasma >= 6.5)
 BuildRequires:  libplasma-devel >= 6.5
 BuildRequires:  plasma-workspace-devel >= 6.5
@@ -36,7 +38,7 @@ BuildRequires:  kf6-kwindowsystem-devel
 BuildRequires:  kf6-kirigami-devel
 %endif
 BuildRequires:  libX11-devel
-BuildRequires:  libXtst-devel
+BuildRequires:  wayland-devel
 
 %if 0%{?suse_version}
 Requires:       libplasma6%{?_isa}

@@ -27,7 +27,8 @@ makedepends=(
     'gcc'
     'kitemmodels'
     'libx11'
-    'libxtst'
+    'wayland'
+    'plasma-wayland-protocols'
 )
 optdepends=(
     'dolphin: Finder-style desktop menu (Dolphin menu bar on desktop)'

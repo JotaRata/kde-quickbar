@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(quickbar VERSION 1.13 LANGUAGES CXX)
+project(quickbar VERSION 1.13 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,10 @@ include(FeatureSummary)
 # Core must be found first so Qt6CoreConfigExtras sets QT_DEFAULT_MAJOR_VERSION
 find_package(Qt6 REQUIRED COMPONENTS Core)
 find_package(Qt6 REQUIRED COMPONENTS Widgets WidgetsPrivate Quick DBus)
-find_package(X11 QUIET COMPONENTS Xtst)
+find_package(X11 QUIET)
+find_package(Wayland REQUIRED COMPONENTS Client)
+find_package(WaylandScanner REQUIRED)
+find_package(PlasmaWaylandProtocols REQUIRED)
 # Plasma::Plasma links KF6::ConfigCore, KF6::CoreAddons, etc. — find them before Plasma
 # KStandardAction (desktop menu Redo) lives in KConfigWidgets.
 find_package(KF6 REQUIRED COMPONENTS Config ConfigWidgets CoreAddons I18n Service WindowSystem)
@@ -55,6 +58,7 @@ plasma_add_applet(org.quickbar.globalmenu
         qml/AppNameLabel.qml
         qml/config.qml
         qml/configGeneral.qml
+        qml/configCustomMenus.qml
         qml/configAbout.qml
     CPP_SOURCES
         src/quickbarapplet.cpp
@@ -74,6 +78,10 @@ plasma_add_applet(org.quickbar.globalmenu
         src/app-patches/zotero/zoteromenupatch.h
         src/genericmenu.cpp
         src/genericmenu.h
+        src/custommenu.cpp
+        src/custommenu.h
+        src/custommenustore.cpp
+        src/custommenustore.h
         src/windowmenu.cpp
         src/windowmenu.h
         src/quickbaractions.h
@@ -85,6 +93,8 @@ plasma_add_applet(org.quickbar.globalmenu
         src/menushortcutsender.h
         src/kwinscripts.cpp
         src/kwinscripts.h
+        src/custommenucapture.cpp
+        src/custommenucapture.h
     RESOURCES
         main.xml
     QML_ARGS
@@ -94,6 +104,7 @@ plasma_add_applet(org.quickbar.globalmenu
             org.kde.kirigami
             org.kde.plasma.components
             org.kde.kcmutils
+            org.kde.kquickcontrols
             org.kde.plasma.configuration
 )
 
@@ -103,8 +114,15 @@ set_target_properties(org.quickbar.globalmenu PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plasma/applets"
 )
 
+ecm_add_wayland_client_protocol(org.quickbar.globalmenu
+    PROTOCOL "${PLASMA_WAYLAND_PROTOCOLS_DIR}/fake-input.xml"
+    BASENAME fake-input
+    PRIVATE_CODE
+)
+
 target_include_directories(org.quickbar.globalmenu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_link_libraries(org.quickbar.globalmenu PRIVATE
@@ -126,10 +144,11 @@ target_link_libraries(org.quickbar.globalmenu PRIVATE
     KF6::JobWidgets
     PW::LibTaskManager
     dbusmenuqt
+    Wayland::Client
 )
 
-if(TARGET X11::Xtst)
-    target_link_libraries(org.quickbar.globalmenu PRIVATE X11::X11 X11::Xtst)
+if(TARGET X11::X11)
+    target_link_libraries(org.quickbar.globalmenu PRIVATE X11::X11)
 endif()
 
 # compile i18n strings into project
