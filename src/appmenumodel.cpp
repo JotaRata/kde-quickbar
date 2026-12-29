@@ -10,6 +10,7 @@
 #include "kwinscripts.h"
 #include "quickbarapplet.h"
 
+#include "custommenustore.h"
 #include "genericmenu.h"
 #include "desktopmenu.h"
 #include "menushortcutsender.h"
@@ -402,6 +403,36 @@ QString AppMenuModel::applicationName() const
     return m_applicationName;
 }
 
+QString AppMenuModel::applicationNameForTask(const QModelIndex &index) const
+{
+    if (!index.isValid() || !m_tasksModel) {
+        return {};
+    }
+
+    QString name = m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppName).toString();
+    if (name.isEmpty()) {
+        name = m_tasksModel->data(index, TaskManager::AbstractTasksModel::GenericName).toString();
+    }
+    if (name.isEmpty()) {
+        QString appId = m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppId).toString();
+        if (!appId.isEmpty()) {
+            if (appId.endsWith(QLatin1String(".desktop"))) {
+                appId.chop(8);
+            }
+            const int lastDot = appId.lastIndexOf(QLatin1Char('.'));
+            if (lastDot >= 0 && lastDot + 1 < appId.length()) {
+                name = appId.mid(lastDot + 1);
+            } else {
+                name = appId;
+            }
+        }
+    }
+    if (name.isEmpty()) {
+        name = m_tasksModel->data(index, Qt::DisplayRole).toString();
+    }
+    return name;
+}
+
 void AppMenuModel::setApplicationName(const QString &name)
 {
     if (m_applicationName == name) {
@@ -442,6 +473,38 @@ void AppMenuModel::setExcludedItemsRegex(const QString &regex)
     m_compiledExcludedRegex = QRegularExpression(regex, QRegularExpression::CaseInsensitiveOption);
     Q_EMIT excludedItemsRegexChanged();
     Q_EMIT modelNeedsUpdate();
+}
+
+QString AppMenuModel::customMenus() const
+{
+    return m_customMenusJson;
+}
+
+void AppMenuModel::setCustomMenus(const QString &json)
+{
+    // The external store survives removing the widget. When a newly added
+    // widget still has its default empty configuration, restore the stored
+    // menus. Non-empty widget configuration wins and keeps the store in sync.
+    QString effective = json;
+    const QString trimmed = json.trimmed();
+    if (trimmed.isEmpty() || trimmed == QLatin1String("[]")) {
+        const QString stored = CustomMenuStore::loadStoredJson();
+        if (!stored.trimmed().isEmpty()) {
+            effective = stored;
+        }
+    } else if (CustomMenuStore::loadStoredJson() != json) {
+        CustomMenuStore::saveStoredJson(json);
+    }
+
+    if (m_customMenusJson == effective) {
+        return;
+    }
+
+    m_customMenusJson = effective;
+    m_customApps = CustomMenu::parse(effective);
+    ++m_customMenusVersion;
+    Q_EMIT customMenusChanged();
+    onActiveWindowChanged();
 }
 
 void AppMenuModel::setVisible(bool visible)
@@ -557,28 +620,7 @@ void AppMenuModel::onActiveWindowChanged()
 
     auto updateAppNameAndIcon = [this](const QModelIndex &index) {
         if (index.isValid()) {
-            QString name = m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppName).toString();
-            if (name.isEmpty()) {
-                name = m_tasksModel->data(index, TaskManager::AbstractTasksModel::GenericName).toString();
-            }
-            if (name.isEmpty()) {
-                QString appId = m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppId).toString();
-                if (!appId.isEmpty()) {
-                    if (appId.endsWith(QLatin1String(".desktop"))) {
-                        appId.chop(8);
-                    }
-                    const int lastDot = appId.lastIndexOf(QLatin1Char('.'));
-                    if (lastDot >= 0 && lastDot + 1 < appId.length()) {
-                        name = appId.mid(lastDot + 1);
-                    } else {
-                        name = appId;
-                    }
-                }
-            }
-            if (name.isEmpty()) {
-                name = m_tasksModel->data(index, Qt::DisplayRole).toString();
-            }
-            setApplicationName(name);
+            setApplicationName(applicationNameForTask(index));
             QVariant iconVar = m_tasksModel->data(index, Qt::DecorationRole);
             if (!iconVar.isValid() || iconVar.isNull()) {
                 iconVar = m_tasksModel->data(index, TaskManager::AbstractTasksModel::AppId);
@@ -599,6 +641,28 @@ void AppMenuModel::onActiveWindowChanged()
     refreshActiveWindowMaximized();
     setHasActiveWindow(activeTaskIndex.isValid());
     updateWindowMenuState();
+
+    const int customAppIndex = activeTaskIndex.isValid()
+        ? matchingCustomApp(applicationNameForTask(activeTaskIndex))
+        : -1;
+    const QString customKey = customAppIndex >= 0
+        ? QString::number(customAppIndex) + QLatin1Char(':') + QString::number(m_customMenusVersion)
+        : QString();
+
+    // FullView may be showing a custom submenu directly. Never rebuild or
+    // release it while visible; retry once it has hidden.
+    if (m_usingCustomMenu && hasVisibleCustomMenu() && customKey != m_customMenuKey) {
+        m_customMenuPending = true;
+        return;
+    }
+    m_customMenuPending = false;
+
+    if (customAppIndex >= 0 && applyCustomMenu(customAppIndex, customKey)) {
+        return;
+    }
+    if (m_usingCustomMenu) {
+        releaseCustomMenu();
+    }
 
     if (activeTaskIndex.isValid()) {
         const QString objectPath = m_tasksModel->data(activeTaskIndex, TaskManager::AbstractTasksModel::ApplicationMenuObjectPath).toString();
@@ -633,6 +697,146 @@ bool AppMenuModel::shouldUseGenericMenu(const QModelIndex &activeTaskIndex) cons
         return false;
     }
     return true;
+}
+
+int AppMenuModel::matchingCustomApp(const QString &applicationName) const
+{
+    for (int i = 0; i < m_customApps.size(); ++i) {
+        const CustomMenuApp &app = m_customApps.at(i);
+        if (app.tree.isEmpty()) {
+            continue;
+        }
+        if (CustomMenu::matches(app.pattern, applicationName)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool AppMenuModel::applyCustomMenu(int appIndex, const QString &key)
+{
+    if (appIndex < 0 || appIndex >= m_customApps.size()) {
+        return false;
+    }
+
+    if (m_usingCustomMenu && m_customMenu && m_customMenuKey == key) {
+        m_usingGenericMenu = false;
+        m_usingDesktopMenu = false;
+        m_usingAppPatchMenu = false;
+        m_menu = m_customMenu.get();
+        setMenuAvailable(true);
+        setVisible(true);
+        return true;
+    }
+
+    QMenu *menu = CustomMenu::create(m_customApps.at(appIndex).tree);
+    if (!menu) {
+        return false;
+    }
+    m_shortcutBridge->wireMenu(menu);
+    installCustomMenu(menu, key);
+    return true;
+}
+
+void AppMenuModel::installCustomMenu(QMenu *menu, const QString &key)
+{
+    releaseAppPatchMenu();
+    releaseCustomMenu();
+    m_usingGenericMenu = false;
+    m_usingDesktopMenu = false;
+    m_usingAppPatchMenu = false;
+    m_usingCustomMenu = true;
+    m_importer.reset();
+    m_serviceName.clear();
+    m_menuObjectPath.clear();
+    m_serviceWatcher->setWatchedServices({});
+    m_customMenuKey = key;
+
+    if (menu) {
+        menu->setProperty("quickbarProviderMenu", true);
+        connect(menu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleCustomMenuUpdate, Qt::UniqueConnection);
+        const auto submenus = menu->findChildren<QMenu *>();
+        for (QMenu *submenu : submenus) {
+            submenu->setProperty("quickbarProviderMenu", true);
+            connect(submenu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleCustomMenuUpdate, Qt::UniqueConnection);
+        }
+    }
+    m_customMenu.reset(menu);
+    m_menu = menu;
+
+    if (menu) {
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            connect(action, &QAction::changed, this, [this, action] {
+                if (!m_menuAvailable || !m_menu) {
+                    return;
+                }
+                const int actionIdx = m_menu->actions().indexOf(action);
+                if (actionIdx > -1) {
+                    const QModelIndex modelIdx = index(actionIdx, 0);
+                    Q_EMIT dataChanged(modelIdx, modelIdx);
+                }
+            });
+            connect(action, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
+        }
+    }
+
+    setMenuAvailable(true);
+    setVisible(true);
+    Q_EMIT modelNeedsUpdate();
+}
+
+void AppMenuModel::releaseCustomMenu()
+{
+    m_customMenuPending = false;
+    m_customMenuKey.clear();
+    m_usingCustomMenu = false;
+    if (QMenu *menu = m_customMenu.release()) {
+        // Like provider menus, the custom tree may still be showing. Move
+        // its actions and submenus out of the old root so a mid-popup switch
+        // cannot free objects the visible popup still references.
+        const QList<QAction *> actions = menu->actions();
+        for (QAction *action : actions) {
+            if (action && action->parent() == menu) {
+                action->setParent(this);
+            }
+        }
+        const auto submenus = menu->findChildren<QMenu *>();
+        for (QMenu *submenu : submenus) {
+            submenu->QObject::setParent(this);
+        }
+        menu->deleteLater();
+    }
+}
+
+bool AppMenuModel::hasVisibleCustomMenu() const
+{
+    if (!m_usingCustomMenu || !m_customMenu) {
+        return false;
+    }
+    if (m_customMenu->isVisible()) {
+        return true;
+    }
+    const auto submenus = m_customMenu->findChildren<QMenu *>();
+    for (const QMenu *submenu : submenus) {
+        if (submenu->isVisible()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AppMenuModel::scheduleCustomMenuUpdate()
+{
+    if (!m_customMenuPending) {
+        return;
+    }
+    QTimer::singleShot(0, this, [this] {
+        if (!m_customMenuPending) {
+            return;
+        }
+        onActiveWindowChanged();
+    });
 }
 
 void AppMenuModel::updateActiveAppPatch(const QModelIndex &index)
@@ -789,6 +993,9 @@ bool AppMenuModel::shouldRebuildAppPatchMenu() const
 void AppMenuModel::installAppPatchMenu(QMenu *menu)
 {
     releaseAppPatchMenu();
+    if (m_usingCustomMenu) {
+        releaseCustomMenu();
+    }
     m_usingGenericMenu = false;
     m_usingDesktopMenu = false;
     m_usingAppPatchMenu = true;
@@ -871,6 +1078,9 @@ void AppMenuModel::clearApplicationMenu()
     m_usingDesktopMenu = false;
     releaseAppPatchMenu();
     m_usingAppPatchMenu = false;
+    if (m_usingCustomMenu) {
+        releaseCustomMenu();
+    }
     m_activeAppPatch = nullptr;
     setMenuAvailable(false);
     setVisible(false);
@@ -1667,6 +1877,9 @@ void AppMenuModel::applyGenericMenu()
 
     m_usingGenericMenu = true;
     releaseAppPatchMenu();
+    if (m_usingCustomMenu) {
+        releaseCustomMenu();
+    }
     m_usingAppPatchMenu = false;
     m_serviceName.clear();
     m_menuObjectPath.clear();
@@ -1716,6 +1929,9 @@ void AppMenuModel::applyDesktopMenu()
     m_usingGenericMenu = false;
     m_usingDesktopMenu = true;
     releaseAppPatchMenu();
+    if (m_usingCustomMenu) {
+        releaseCustomMenu();
+    }
     m_usingAppPatchMenu = false;
     m_serviceName.clear();
     m_menuObjectPath.clear();

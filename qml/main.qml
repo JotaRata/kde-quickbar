@@ -832,6 +832,7 @@ PlasmoidItem {
         enableGenericMenu: Plasmoid.configuration.enableGenericMenu
         enableMenuSearch: root.menuSearchEnabled
         excludedItemsRegex: Plasmoid.configuration.excludedItemsRegex
+        customMenus: Plasmoid.configuration.customMenus
         onRequestActivateIndex: Plasmoid.requestActivateIndex(index)
         Component.onCompleted: {
             Plasmoid.model = appMenuModel
@@ -909,6 +910,9 @@ PlasmoidItem {
         }
         function onExcludedItemsRegexChanged() {
             appMenuModel.excludedItemsRegex = Plasmoid.configuration.excludedItemsRegex
+        }
+        function onCustomMenusChanged() {
+            appMenuModel.customMenus = Plasmoid.configuration.customMenus
         }
     }
 }

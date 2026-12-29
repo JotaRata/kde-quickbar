@@ -7,6 +7,7 @@
 #pragma once
 
 #include "app-patches/appmenupatch.h"
+#include "custommenu.h"
 
 #include <KWindowSystem>
 #include <QAbstractListModel>
@@ -47,6 +48,7 @@ class AppMenuModel : public QAbstractListModel
     Q_PROPERTY(QVariant applicationIcon READ applicationIcon NOTIFY applicationIconChanged)
     Q_PROPERTY(bool hasActiveWindow READ hasActiveWindow NOTIFY hasActiveWindowChanged)
     Q_PROPERTY(QString excludedItemsRegex READ excludedItemsRegex WRITE setExcludedItemsRegex NOTIFY excludedItemsRegexChanged)
+    Q_PROPERTY(QString customMenus READ customMenus WRITE setCustomMenus NOTIFY customMenusChanged)
     Q_PROPERTY(bool allScreens READ allScreens WRITE setallScreens NOTIFY allScreensChanged)
 
     Q_PROPERTY(Plasma::Types::ItemStatus containmentStatus MEMBER m_containmentStatus NOTIFY containmentStatusChanged)
@@ -121,6 +123,9 @@ public:
     QString excludedItemsRegex() const;
     void setExcludedItemsRegex(const QString &regex);
 
+    QString customMenus() const;
+    void setCustomMenus(const QString &json);
+
     QRect screenGeometry() const;
     void setScreenGeometry(QRect geometry);
     QList<QAction *> flatActionList();
@@ -150,6 +155,7 @@ Q_SIGNALS:
     void applicationIconChanged();
     void hasActiveWindowChanged();
     void excludedItemsRegexChanged();
+    void customMenusChanged();
     void modelNeedsUpdate();
     void containmentStatusChanged();
     void screenGeometryChanged();
@@ -173,6 +179,9 @@ private:
     QString m_appPatchMenuIdentity;
     QString m_excludedItemsRegex;
     QRegularExpression m_compiledExcludedRegex;
+    QString m_customMenusJson;
+    QVector<CustomMenuApp> m_customApps;
+    int m_customMenusVersion = 0;
 
     Plasma::Types::ItemStatus m_containmentStatus = Plasma::Types::PassiveStatus;
 
@@ -186,6 +195,13 @@ private:
     // Re-read the maximized state of the current active task and publish it.
     // Cheap and emission-gated: safe to call on any tasks-model change.
     void refreshActiveWindowMaximized();
+    QString applicationNameForTask(const QModelIndex &index) const;
+    int matchingCustomApp(const QString &applicationName) const;
+    bool applyCustomMenu(int appIndex, const QString &key);
+    void installCustomMenu(QMenu *menu, const QString &key);
+    void releaseCustomMenu();
+    bool hasVisibleCustomMenu() const;
+    void scheduleCustomMenuUpdate();
     void ensureGenericMenuCreated();
     void applyGenericMenu();
     void ensureDesktopMenuCreated();
@@ -275,6 +291,10 @@ private:
     // Owned here because AppMenuModel is a QObject, while QMenu requires a
     // QWidget parent; a per-app provider can still hand us a standalone menu.
     std::unique_ptr<QMenu> m_appPatchMenu;
+    std::unique_ptr<QMenu> m_customMenu;
+    QString m_customMenuKey;
+    bool m_usingCustomMenu = false;
+    bool m_customMenuPending = false;
     // Sleep/Hibernate entries of the system menu, for the availability check.
     QPointer<QAction> m_sleepAction;
     QPointer<QAction> m_hibernateAction;

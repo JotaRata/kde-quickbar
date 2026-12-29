@@ -78,6 +78,10 @@ plasma_add_applet(org.quickbar.globalmenu
         src/app-patches/zotero/zoteromenupatch.h
         src/genericmenu.cpp
         src/genericmenu.h
+        src/custommenu.cpp
+        src/custommenu.h
+        src/custommenustore.cpp
+        src/custommenustore.h
         src/windowmenu.cpp
         src/windowmenu.h
         src/quickbaractions.h

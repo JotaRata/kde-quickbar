@@ -8,6 +8,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs as QtDialogs
 import QtQuick.Layouts
 
 import org.kde.kcmutils as KCMUtils
@@ -26,10 +27,15 @@ KCMUtils.SimpleKCM {
     onCfg_customMenusChanged: {
         if (String(cfg_customMenus) !== backend.lastSerialized) {
             backend.loadFromConfig(cfg_customMenus)
+            backend.syncStore()
         }
     }
 
-    Component.onCompleted: backend.loadFromConfig(cfg_customMenus)
+    Component.onCompleted: backend.loadInitial(cfg_customMenus)
+
+    CustomMenuStore {
+        id: menuStore
+    }
 
     QtObject {
         id: backend
@@ -41,6 +47,8 @@ KCMUtils.SimpleKCM {
         property int treeRevision: 0
         property string selectedKey: ""
         property string captureError: ""
+        property string fileMessage: ""
+        property bool fileMessageIsError: false
 
         readonly property var currentApp: {
             appsRevision
@@ -133,18 +141,24 @@ KCMUtils.SimpleKCM {
             return out
         }
 
+        function serializeApp(app) {
+            if (!app) {
+                return null
+            }
+            return {
+                name: app.name || "",
+                pattern: app.pattern || "",
+                tree: serializeTree(app.tree || [])
+            }
+        }
+
         function serializeApps() {
             const out = []
             for (let i = 0; i < apps.length; ++i) {
-                const app = apps[i]
-                if (!app) {
-                    continue
+                const app = serializeApp(apps[i])
+                if (app) {
+                    out.push(app)
                 }
-                out.push({
-                    name: app.name || "",
-                    pattern: app.pattern || "",
-                    tree: serializeTree(app.tree || [])
-                })
             }
             return out
         }
@@ -152,10 +166,148 @@ KCMUtils.SimpleKCM {
         function commit() {
             const json = JSON.stringify(serializeApps())
             lastSerialized = json
+            fileMessage = ""
+            fileMessageIsError = false
+            menuStore.saveStored(json)
             if (String(page.cfg_customMenus) === json) {
                 return
             }
             page.cfg_customMenus = json
+        }
+
+        function syncStore() {
+            menuStore.saveStored(lastSerialized)
+        }
+
+        function loadInitial(raw) {
+            const stored = menuStore.loadStored()
+            const rawText = raw ? String(raw) : ""
+            const hasStored = stored.trim() !== ""
+            const hasConfig = rawText.trim() !== "" && rawText.trim() !== "[]"
+            loadFromConfig((hasConfig || !hasStored) ? rawText : stored)
+            const normalized = lastSerialized
+            // Migrate configuration to the external store, and keep a newly
+            // added widget's configuration in sync with the restored store.
+            menuStore.saveStored(normalized)
+            if (String(page.cfg_customMenus) !== normalized) {
+                page.cfg_customMenus = normalized
+            }
+        }
+
+        function setFileMessage(message, isError) {
+            fileMessage = message || ""
+            fileMessageIsError = !!isError
+        }
+
+        function exportAppJson() {
+            const app = serializeApp(currentApp)
+            if (!app) {
+                return ""
+            }
+            return JSON.stringify([app], null, 2) + "\n"
+        }
+
+        function suggestedExportUrl() {
+            return menuStore.suggestedExportUrl(currentAppName)
+        }
+
+        function exportAppToFile(url) {
+            if (!currentApp) {
+                return false
+            }
+            const appName = currentAppName || i18n("Application")
+            if (!menuStore.writeFile(url, exportAppJson())) {
+                setFileMessage(i18n("Could not write the export file."), true)
+                return false
+            }
+            setFileMessage(i18n("Exported “%1”.", appName), false)
+            return true
+        }
+
+        function importAppsFromText(text) {
+            let parsed = null
+            try {
+                parsed = JSON.parse(String(text || ""))
+            } catch (e) {
+                setFileMessage(i18n("The selected file is not valid JSON."), true)
+                return false
+            }
+
+            let list = []
+            if (Array.isArray(parsed)) {
+                list = parsed
+            } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.tree)) {
+                list = [parsed]
+            }
+
+            const candidates = []
+            for (let i = 0; i < list.length; ++i) {
+                const raw = list[i]
+                if (!raw || typeof raw !== "object" || !Array.isArray(raw.tree)) {
+                    continue
+                }
+                const app = normalizeApp(raw)
+                if (app) {
+                    candidates.push(app)
+                }
+            }
+            if (candidates.length === 0) {
+                setFileMessage(i18n("The selected file does not contain a valid custom menu."), true)
+                return false
+            }
+
+            let added = 0
+            let updated = 0
+            let firstIndex = -1
+            for (let i = 0; i < candidates.length; ++i) {
+                const imported = candidates[i]
+                let existingIndex = -1
+                for (let j = 0; j < apps.length; ++j) {
+                    if (apps[j].name === imported.name) {
+                        existingIndex = j
+                        break
+                    }
+                }
+                if (existingIndex >= 0) {
+                    apps[existingIndex] = imported
+                    updated++
+                    if (firstIndex < 0) {
+                        firstIndex = existingIndex
+                    }
+                } else {
+                    apps.push(imported)
+                    added++
+                    if (firstIndex < 0) {
+                        firstIndex = apps.length - 1
+                    }
+                }
+            }
+
+            currentAppIndex = firstIndex
+            selectedKey = ""
+            captureError = ""
+            appsRevision++
+            treeRevision++
+            commit()
+
+            const parts = []
+            if (updated > 0) {
+                parts.push(i18np("%1 application updated", "%1 applications updated", updated))
+            }
+            if (added > 0) {
+                parts.push(i18np("%1 application added", "%1 applications added", added))
+            }
+            setFileMessage(i18n("Import complete: %1.", parts.join(", ")), false)
+            return true
+        }
+
+        function importAppsFromFile(url) {
+            const text = menuStore.readFile(url)
+            if (text === "") {
+                setFileMessage(i18n("Could not read the selected file."), true)
+                return false
+            }
+            return importAppsFromText(text)
         }
 
         function normalizeNode(raw) {
@@ -242,6 +394,8 @@ KCMUtils.SimpleKCM {
             }
             selectedKey = ""
             captureError = ""
+            fileMessage = ""
+            fileMessageIsError = false
             lastSerialized = JSON.stringify(serializeApps())
             appsRevision++
             treeRevision++
@@ -267,14 +421,14 @@ KCMUtils.SimpleKCM {
         }
 
         // Matching: regex always; invalid regex falls back to literal substring match.
-        function matchesPattern(pattern, wmClass) {
-            if (!pattern || !wmClass) {
+        function matchesPattern(pattern, applicationName) {
+            if (!pattern || !applicationName) {
                 return false
             }
             try {
-                return new RegExp(pattern, "i").test(wmClass)
+                return new RegExp(pattern, "i").test(applicationName)
             } catch (e) {
-                return wmClass.toLowerCase().indexOf(String(pattern).toLowerCase()) !== -1
+                return applicationName.toLowerCase().indexOf(String(pattern).toLowerCase()) !== -1
             }
         }
 
@@ -543,6 +697,8 @@ KCMUtils.SimpleKCM {
             currentAppIndex = index
             selectedKey = ""
             captureError = ""
+            fileMessage = ""
+            fileMessageIsError = false
         }
 
         function addApp() {
@@ -641,7 +797,7 @@ KCMUtils.SimpleKCM {
             commit()
         }
 
-        function applyCapture(name, wmClass) {
+        function applyCapture(name, applicationName) {
             const app = currentApp
             if (!app) {
                 return
@@ -649,8 +805,8 @@ KCMUtils.SimpleKCM {
             if (name) {
                 app.name = name
             }
-            if (wmClass) {
-                app.pattern = wmClass
+            if (applicationName) {
+                app.pattern = applicationName
             }
             captureError = ""
             appsRevision++
@@ -661,8 +817,8 @@ KCMUtils.SimpleKCM {
     CustomMenuCapture {
         id: windowCapture
 
-        onCaptured: function(name, wmClass) {
-            backend.applyCapture(name, wmClass)
+        onCaptured: function(name, applicationName) {
+            backend.applyCapture(name, applicationName)
         }
 
         onCanceled: backend.captureError = ""
@@ -672,6 +828,23 @@ KCMUtils.SimpleKCM {
         }
     }
 
+    QtDialogs.FileDialog {
+        id: exportDialog
+        title: i18n("Export Custom Menu")
+        fileMode: QtDialogs.FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: [i18n("Custom menu files (*.json)"), i18n("All files (*)")]
+        onAccepted: backend.exportAppToFile(exportDialog.selectedFile)
+    }
+
+    QtDialogs.FileDialog {
+        id: importDialog
+        title: i18n("Import Custom Menu")
+        fileMode: QtDialogs.FileDialog.OpenFile
+        nameFilters: [i18n("Custom menu files (*.json)"), i18n("All files (*)")]
+        onAccepted: backend.importAppsFromFile(importDialog.selectedFile)
+    }
+
     ColumnLayout {
         id: pageContent
 
@@ -679,7 +852,7 @@ KCMUtils.SimpleKCM {
 
         QQC2.Label {
             Layout.fillWidth: true
-            text: i18n("Define custom menu bars for applications that do not provide a global menu. A matching custom menu takes precedence over the application's own menu.")
+            text: i18n("Define custom menu bars for applications that do not provide a global menu. A matching custom menu takes precedence over the application's own menu. Custom menus are saved automatically and restored even if the widget is removed.")
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.disabledTextColor
         }
@@ -752,6 +925,42 @@ KCMUtils.SimpleKCM {
                     }
                 }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Item {
+                        Layout.preferredWidth: appEditor.labelWidth
+                        Layout.preferredHeight: 1
+                    }
+
+                    QQC2.Button {
+                        text: i18n("Export…")
+                        icon.name: "document-export"
+                        enabled: !!backend.currentApp
+                        onClicked: {
+                            exportDialog.selectedFile = backend.suggestedExportUrl()
+                            exportDialog.open()
+                        }
+
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: i18n("Export the selected application's custom menu to a JSON file")
+                    }
+
+                    QQC2.Button {
+                        text: i18n("Import…")
+                        icon.name: "document-import"
+                        onClicked: importDialog.open()
+
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: i18n("Import custom menus from a JSON file, merging by application name")
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                }
+
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 1
@@ -794,9 +1003,10 @@ KCMUtils.SimpleKCM {
                     spacing: 12
 
                     QQC2.Label {
-                        text: i18n("WMClass pattern:")
+                        text: i18n("Application name pattern:")
                         Layout.preferredWidth: appEditor.labelWidth
                         horizontalAlignment: Text.AlignRight
+                        wrapMode: Text.WordWrap
                     }
 
                     QQC2.TextField {
@@ -822,14 +1032,14 @@ KCMUtils.SimpleKCM {
                         }
 
                         QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.text: i18n("Click a window to capture its application name and WMClass")
+                        QQC2.ToolTip.text: i18n("Click a window to capture its application name")
                     }
                 }
 
                 QQC2.Label {
                     Layout.fillWidth: true
                     visible: windowCapture.busy
-                    text: i18n("Click an application window to capture its name and WMClass. Press Esc to cancel.")
+                    text: i18n("Click an application window to capture its application name. Press Esc to cancel.")
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.highlightColor
                 }
@@ -840,6 +1050,14 @@ KCMUtils.SimpleKCM {
                     text: backend.captureError
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.negativeTextColor
+                }
+
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    visible: backend.fileMessage !== ""
+                    text: backend.fileMessage
+                    wrapMode: Text.WordWrap
+                    color: backend.fileMessageIsError ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.highlightColor
                 }
             }
         }
