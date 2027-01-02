@@ -710,6 +710,14 @@ KCMUtils.SimpleKCM {
             fileMessageIsError = false
         }
 
+        function defaultActionNode(label, shortcut) {
+            return {
+                kind: "action",
+                label: label,
+                shortcut: shortcut
+            }
+        }
+
         function addApp() {
             const newApp = {
                 name: i18nc("@item default application name", "New Application"),
@@ -720,18 +728,26 @@ KCMUtils.SimpleKCM {
                         label: i18nc("@menu default menu label", "&File"),
                         collapsed: false,
                         children: [
-                            {
-                                kind: "action",
-                                label: i18nc("@item default action label", "New Action"),
-                                shortcut: ""
-                            }
+                            defaultActionNode(i18nc("@item default action label", "&New"), "Ctrl+N"),
+                            defaultActionNode(i18nc("@item default action label", "&Open"), "Ctrl+O"),
+                            defaultActionNode(i18nc("@item default action label", "&Save"), "Ctrl+S"),
+                            defaultActionNode(i18nc("@item default action label", "Save &As"), "Ctrl+Shift+S"),
+                            defaultActionNode(i18nc("@item default action label", "&Close"), "Ctrl+W"),
+                            defaultActionNode(i18nc("@item default action label", "&Quit"), "Ctrl+Q")
                         ]
                     },
                     {
                         kind: "menu",
                         label: i18nc("@menu default menu label", "&Edit"),
                         collapsed: false,
-                        children: []
+                        children: [
+                            defaultActionNode(i18nc("@item default action label", "&Undo"), "Ctrl+Z"),
+                            defaultActionNode(i18nc("@item default action label", "&Redo"), "Ctrl+Shift+Z"),
+                            defaultActionNode(i18nc("@item default action label", "Cu&t"), "Ctrl+X"),
+                            defaultActionNode(i18nc("@item default action label", "&Copy"), "Ctrl+C"),
+                            defaultActionNode(i18nc("@item default action label", "&Paste"), "Ctrl+V"),
+                            defaultActionNode(i18nc("@item default action label", "Select &All"), "Ctrl+A")
+                        ]
                     },
                     {
                         kind: "menu",
