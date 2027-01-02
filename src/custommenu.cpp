@@ -19,6 +19,33 @@ namespace
 {
 constexpr int maxTreeDepth = 32;
 
+bool isValidShortcut(const QKeySequence &sequence)
+{
+    return !sequence.isEmpty() && !sequence.toString(QKeySequence::PortableText).isEmpty();
+}
+
+QKeySequence parseShortcut(const QString &text)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+
+    // An unrecognized localized token can still make fromString() return a
+    // non-empty sequence containing an unknown key. Validate the parsed result
+    // before accepting it so legacy NativeText strings can fall back below.
+    const QKeySequence portable = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
+    if (isValidShortcut(portable)) {
+        return portable;
+    }
+
+    const QKeySequence native = QKeySequence::fromString(trimmed, QKeySequence::NativeText);
+    if (isValidShortcut(native)) {
+        return native;
+    }
+    return {};
+}
+
 CustomMenuNode parseNode(const QJsonValue &value, bool topLevel, int depth)
 {
     const QJsonObject object = value.toObject();
@@ -56,7 +83,9 @@ CustomMenuNode parseNode(const QJsonValue &value, bool topLevel, int depth)
         CustomMenuNode node;
         node.kind = CustomMenuNode::Kind::Action;
         node.label = object.value(QStringLiteral("label")).toString();
-        node.shortcut = object.value(QStringLiteral("shortcut")).toString();
+        const QString rawShortcut = object.value(QStringLiteral("shortcut")).toString();
+        const QString normalized = CustomMenu::normalizeShortcut(rawShortcut);
+        node.shortcut = normalized.isEmpty() ? rawShortcut : normalized;
         return node;
     }
 
@@ -104,11 +133,8 @@ void populateMenu(QMenu *menu, const QVector<CustomMenuNode> &nodes)
         case CustomMenuNode::Kind::Action: {
             QAction *action = menu->addAction(node.label);
             if (!node.shortcut.isEmpty()) {
-                QKeySequence sequence = QKeySequence::fromString(node.shortcut, QKeySequence::PortableText);
-                if (sequence.isEmpty()) {
-                    sequence = QKeySequence::fromString(node.shortcut, QKeySequence::NativeText);
-                }
-                if (!sequence.isEmpty()) {
+                const QKeySequence sequence = parseShortcut(node.shortcut);
+                if (isValidShortcut(sequence)) {
                     action->setShortcut(sequence);
                 }
             }
@@ -161,6 +187,23 @@ bool matches(const QString &pattern, const QString &applicationName)
         return regex.match(applicationName).hasMatch();
     }
     return applicationName.contains(pattern, Qt::CaseInsensitive);
+}
+
+QString normalizeShortcut(const QString &shortcut)
+{
+    const QKeySequence sequence = parseShortcut(shortcut);
+    if (!isValidShortcut(sequence)) {
+        return {};
+    }
+    return sequence.toString(QKeySequence::PortableText);
+}
+
+QString portableShortcut(const QKeySequence &sequence)
+{
+    if (!isValidShortcut(sequence)) {
+        return {};
+    }
+    return sequence.toString(QKeySequence::PortableText);
 }
 
 QMenu *create(const QVector<CustomMenuNode> &tree, QWidget *parent)

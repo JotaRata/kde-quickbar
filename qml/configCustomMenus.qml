@@ -106,6 +106,15 @@ KCMUtils.SimpleKCM {
             return out
         }
 
+        function normalizeShortcutText(text) {
+            const raw = String(text || "")
+            if (raw === "") {
+                return ""
+            }
+            const normalized = menuStore.normalizeShortcut(raw)
+            return normalized !== "" ? normalized : raw
+        }
+
         function serializeNode(node) {
             if (!node) {
                 return null
@@ -123,7 +132,7 @@ KCMUtils.SimpleKCM {
             return {
                 kind: "action",
                 label: node.label || "",
-                shortcut: node.shortcut || ""
+                shortcut: normalizeShortcutText(node.shortcut || "")
             }
         }
 
@@ -338,7 +347,7 @@ KCMUtils.SimpleKCM {
                 return {
                     kind: "action",
                     label: String(raw.label || ""),
-                    shortcut: String(raw.shortcut || "")
+                    shortcut: normalizeShortcutText(raw.shortcut || "")
                 }
             }
             return null
@@ -1498,7 +1507,7 @@ KCMUtils.SimpleKCM {
                                         showCancelButton: true
                                         multiKeyShortcutsAllowed: false
                                         patterns: ShortcutPattern.Modifier | ShortcutPattern.Key | ShortcutPattern.ModifierAndKey
-                                        onKeySequenceModified: backend.setNodeShortcut(row.nodeKey, keySequence.toString(0))
+                                        onKeySequenceModified: backend.setNodeShortcut(row.nodeKey, menuStore.shortcutToPortable(keySequence))
                                     }
                                 }
 

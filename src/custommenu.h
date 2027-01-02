@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <QKeySequence>
 #include <QString>
 #include <QVector>
 
@@ -38,6 +39,12 @@ QVector<CustomMenuApp> parse(const QString &json);
 // Case-insensitive regex; an invalid regex falls back to a case-insensitive
 // literal substring match. Empty patterns or names never match.
 bool matches(const QString &pattern, const QString &applicationName);
+
+// Converts a shortcut to the locale-independent PortableText form. Accepts
+// both portable shortcuts and legacy NativeText shortcuts (for example
+// localized key names saved by older versions).
+QString normalizeShortcut(const QString &shortcut);
+QString portableShortcut(const QKeySequence &sequence);
 
 QMenu *create(const QVector<CustomMenuNode> &tree, QWidget *parent = nullptr);
 } // namespace CustomMenu

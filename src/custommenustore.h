@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <QKeySequence>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -32,6 +33,8 @@ public:
     Q_INVOKABLE QString readFile(const QUrl &url) const;
     Q_INVOKABLE bool writeFile(const QUrl &url, const QString &text) const;
     Q_INVOKABLE QUrl suggestedExportUrl(const QString &appName) const;
+    Q_INVOKABLE QString normalizeShortcut(const QString &shortcut) const;
+    Q_INVOKABLE QString shortcutToPortable(const QKeySequence &sequence) const;
 
     static QString storedPath();
     static QString loadStoredJson();

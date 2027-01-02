@@ -6,6 +6,8 @@
 
 #include "custommenustore.h"
 
+#include "custommenu.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -131,4 +133,14 @@ QUrl CustomMenuStore::suggestedExportUrl(const QString &appName) const
     }
     const QString path = QDir(dir).filePath(sanitizeFileName(appName) + QStringLiteral("-quickbar-menu.json"));
     return QUrl::fromLocalFile(path);
+}
+
+QString CustomMenuStore::normalizeShortcut(const QString &shortcut) const
+{
+    return CustomMenu::normalizeShortcut(shortcut);
+}
+
+QString CustomMenuStore::shortcutToPortable(const QKeySequence &sequence) const
+{
+    return CustomMenu::portableShortcut(sequence);
 }
