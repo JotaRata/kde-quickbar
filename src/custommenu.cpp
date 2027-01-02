@@ -118,6 +118,38 @@ QVector<CustomMenuNode> parseTree(const QJsonValue &value, bool topLevel, int de
     return tree;
 }
 
+bool normalizeTreeShortcuts(QJsonArray &nodes)
+{
+    bool changed = false;
+    for (int i = 0; i < nodes.size(); ++i) {
+        if (!nodes.at(i).isObject()) {
+            continue;
+        }
+        QJsonObject node = nodes.at(i).toObject();
+        const QString kind = node.value(QStringLiteral("kind")).toString();
+        bool nodeChanged = false;
+        if (kind == QLatin1String("action")) {
+            const QString raw = node.value(QStringLiteral("shortcut")).toString();
+            const QString normalized = CustomMenu::normalizeShortcut(raw);
+            if (!normalized.isEmpty() && normalized != raw) {
+                node.insert(QStringLiteral("shortcut"), normalized);
+                nodeChanged = true;
+            }
+        } else if (kind == QLatin1String("menu") && node.value(QStringLiteral("children")).isArray()) {
+            QJsonArray children = node.value(QStringLiteral("children")).toArray();
+            if (normalizeTreeShortcuts(children)) {
+                node.insert(QStringLiteral("children"), children);
+                nodeChanged = true;
+            }
+        }
+        if (nodeChanged) {
+            nodes[i] = node;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void populateMenu(QMenu *menu, const QVector<CustomMenuNode> &nodes)
 {
     for (const CustomMenuNode &node : nodes) {
@@ -204,6 +236,42 @@ QString portableShortcut(const QKeySequence &sequence)
         return {};
     }
     return sequence.toString(QKeySequence::PortableText);
+}
+
+QString normalizeJson(const QString &json)
+{
+    if (json.trimmed().isEmpty()) {
+        return json;
+    }
+
+    QJsonParseError error;
+    QJsonDocument document = QJsonDocument::fromJson(json.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isArray()) {
+        return json;
+    }
+
+    QJsonArray apps = document.array();
+    bool changed = false;
+    for (int i = 0; i < apps.size(); ++i) {
+        if (!apps.at(i).isObject()) {
+            continue;
+        }
+        QJsonObject app = apps.at(i).toObject();
+        if (!app.value(QStringLiteral("tree")).isArray()) {
+            continue;
+        }
+        QJsonArray tree = app.value(QStringLiteral("tree")).toArray();
+        if (normalizeTreeShortcuts(tree)) {
+            app.insert(QStringLiteral("tree"), tree);
+            apps[i] = app;
+            changed = true;
+        }
+    }
+
+    if (!changed) {
+        return json;
+    }
+    return QString::fromUtf8(QJsonDocument(apps).toJson(QJsonDocument::Compact));
 }
 
 QMenu *create(const QVector<CustomMenuNode> &tree, QWidget *parent)

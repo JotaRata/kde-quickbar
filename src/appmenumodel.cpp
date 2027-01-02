@@ -485,18 +485,27 @@ void AppMenuModel::setCustomMenus(const QString &json)
     // The external store survives removing the widget. When a newly added
     // widget still has its default empty configuration, restore the stored
     // menus. Non-empty widget configuration wins and keeps the store in sync.
-    QString effective = json;
+    const QString stored = CustomMenuStore::loadStoredJson();
     const QString trimmed = json.trimmed();
-    if (trimmed.isEmpty() || trimmed == QLatin1String("[]")) {
-        const QString stored = CustomMenuStore::loadStoredJson();
-        if (!stored.trimmed().isEmpty()) {
-            effective = stored;
-        }
-    } else if (CustomMenuStore::loadStoredJson() != json) {
-        CustomMenuStore::saveStoredJson(json);
+    const bool hasWidgetConfig = !(trimmed.isEmpty() || trimmed == QLatin1String("[]"));
+    QString effective = json;
+    if (!hasWidgetConfig && !stored.trimmed().isEmpty()) {
+        effective = stored;
+    }
+
+    // Normalize legacy localized shortcuts in both the widget configuration
+    // and the external store, not only in the settings page.
+    effective = CustomMenu::normalizeJson(effective);
+    if ((hasWidgetConfig || !stored.trimmed().isEmpty()) && stored != effective) {
+        CustomMenuStore::saveStoredJson(effective);
     }
 
     if (m_customMenusJson == effective) {
+        if (json != effective) {
+            // The input still needs migration (for example legacy shortcuts
+            // in the widget configuration or a restored external-store value).
+            Q_EMIT customMenusChanged();
+        }
         return;
     }
 

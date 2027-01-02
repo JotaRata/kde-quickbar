@@ -875,6 +875,14 @@ PlasmoidItem {
                 configure.trigger()
             }
         }
+        function onCustomMenusChanged() {
+            // The model normalizes legacy shortcuts to PortableText and syncs
+            // menus restored from the external store. Persist that back into
+            // the widget configuration.
+            if (appMenuModel.customMenus !== Plasmoid.configuration.customMenus) {
+                Plasmoid.configuration.customMenus = appMenuModel.customMenus
+            }
+        }
     }
 
     Connections {

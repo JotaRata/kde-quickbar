@@ -46,5 +46,10 @@ bool matches(const QString &pattern, const QString &applicationName);
 QString normalizeShortcut(const QString &shortcut);
 QString portableShortcut(const QKeySequence &sequence);
 
+// Rewrites legacy localized shortcuts in a custom-menus JSON document to
+// PortableText. Returns the original string unchanged when no shortcut needs
+// normalization or the document is not a valid JSON array.
+QString normalizeJson(const QString &json);
+
 QMenu *create(const QVector<CustomMenuNode> &tree, QWidget *parent = nullptr);
 } // namespace CustomMenu
