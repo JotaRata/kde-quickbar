@@ -762,11 +762,14 @@ void AppMenuModel::installCustomMenu(QMenu *menu, const QString &key)
     m_customMenuKey = key;
 
     if (menu) {
-        menu->setProperty("quickbarProviderMenu", true);
+        // Do not mark custom menus as provider menus: FullView should proxy
+        // them through its reusable popup like any other model menu. Hovering
+        // across bar entries then mutates the open popup instead of hiding
+        // one Wayland popup and popping another (which drops keyboard focus
+        // and triggers ApplicationDeactivate, closing the replacement menu).
         connect(menu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleCustomMenuUpdate, Qt::UniqueConnection);
         const auto submenus = menu->findChildren<QMenu *>();
         for (QMenu *submenu : submenus) {
-            submenu->setProperty("quickbarProviderMenu", true);
             connect(submenu, &QMenu::aboutToHide, this, &AppMenuModel::scheduleCustomMenuUpdate, Qt::UniqueConnection);
         }
     }
@@ -810,6 +813,16 @@ void AppMenuModel::releaseCustomMenu()
                 action->setParent(this);
             }
         }
+        // FullView may have stolen top-level actions into its proxy, which
+        // removes them from menu->actions(). Keep those direct children alive
+        // as well instead of letting the deferred root deletion free actions
+        // the proxy still points at.
+        const auto remainingActions = menu->findChildren<QAction *>(Qt::FindDirectChildrenOnly);
+        for (QAction *action : remainingActions) {
+            if (action && action != menu->menuAction() && action->parent() == menu) {
+                action->setParent(this);
+            }
+        }
         const auto submenus = menu->findChildren<QMenu *>();
         for (QMenu *submenu : submenus) {
             submenu->QObject::setParent(this);
@@ -823,12 +836,27 @@ bool AppMenuModel::hasVisibleCustomMenu() const
     if (!m_usingCustomMenu || !m_customMenu) {
         return false;
     }
-    if (m_customMenu->isVisible()) {
+    auto isShown = [](const QMenu *menu) {
+        if (menu->isVisible()) {
+            return true;
+        }
+        // FullView replaces a menu action's menu with its reusable proxy
+        // popup while the source menu itself stays hidden.
+        if (const QAction *menuAction = menu->menuAction()) {
+            if (const QMenu *shownMenu = menuAction->menu()) {
+                if (shownMenu != menu && shownMenu->isVisible()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (isShown(m_customMenu.get())) {
         return true;
     }
     const auto submenus = m_customMenu->findChildren<QMenu *>();
     for (const QMenu *submenu : submenus) {
-        if (submenu->isVisible()) {
+        if (isShown(submenu)) {
             return true;
         }
     }

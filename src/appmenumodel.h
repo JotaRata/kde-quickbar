@@ -125,6 +125,9 @@ public:
 
     QString customMenus() const;
     void setCustomMenus(const QString &json);
+    // Re-run a custom-menu rebuild that was deferred until the open FullView
+    // popup closed. The applet calls this when its proxy popup hides.
+    void scheduleCustomMenuUpdate();
 
     QRect screenGeometry() const;
     void setScreenGeometry(QRect geometry);
@@ -201,7 +204,6 @@ private:
     void installCustomMenu(QMenu *menu, const QString &key);
     void releaseCustomMenu();
     bool hasVisibleCustomMenu() const;
-    void scheduleCustomMenuUpdate();
     void ensureGenericMenuCreated();
     void applyGenericMenu();
     void ensureDesktopMenuCreated();

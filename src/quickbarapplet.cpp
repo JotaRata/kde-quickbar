@@ -226,7 +226,6 @@ void QuickBarApplet::restoreStolenActions()
     }
     QMenu *current = m_currentMenu.data();
     QMenu *source = m_sourceMenu.data();
-    auto menuAction = current->menuAction();
     const QList<QAction *> actions = current->actions();
     for (QAction *action : actions) {
         current->removeAction(action);
@@ -234,8 +233,15 @@ void QuickBarApplet::restoreStolenActions()
             source->addAction(action);
         }
     }
-    if (source && menuAction) {
-        menuAction->setMenu(source);
+    // The source menu's own action is what pointed the source at the proxy.
+    // Only clear it when it still targets the proxy: restoring an already
+    // hidden proxy must not redirect the proxy's default menu action.
+    if (source) {
+        if (QAction *sourceAction = source->menuAction()) {
+            if (sourceAction->menu() == current) {
+                sourceAction->setMenu(source);
+            }
+        }
     }
 }
 
@@ -429,6 +435,9 @@ QMenu *QuickBarApplet::createMenu(int idx) const
 
 void QuickBarApplet::onMenuAboutToHide()
 {
+    if (auto *menuModel = qobject_cast<AppMenuModel *>(m_model)) {
+        menuModel->scheduleCustomMenuUpdate();
+    }
     if (m_currentMenu) {
         unhookSubmenus(m_currentMenu.data());
         m_currentMenu->removeEventFilter(this);
@@ -442,9 +451,13 @@ void QuickBarApplet::onMenuAboutToHide()
         if (!m_ownsCurrentMenu) {
             m_currentMenu->setStyle(nullptr);
         }
-        auto menuAction = m_currentMenu->menuAction();
-        if (menuAction && m_sourceMenu) {
-            menuAction->setMenu(m_sourceMenu);
+        if (m_ownsCurrentMenu) {
+            restoreStolenActions();
+        } else {
+            auto menuAction = m_currentMenu->menuAction();
+            if (menuAction && m_sourceMenu) {
+                menuAction->setMenu(m_sourceMenu);
+            }
         }
     }
     setCurrentIndex(-1);
@@ -817,7 +830,12 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
                 }
                 m_currentMenu.clear();
                 m_sourceMenu.clear();
-                m_currentMenu = new QMenu(qobject_cast<QWidget *>(actionMenu->parent()));
+                // Keep the proxy out of the model-owned menu tree. Its source
+                // submenu is reparented out of the old root when the active app
+                // changes; parenting the proxy to that root would either let
+                // the deferred root deletion destroy it or make the model
+                // reparent the proxy itself (breaking QWidget state).
+                m_currentMenu = new QMenu(nullptr);
                 if (m_menuStyle) {
                     m_currentMenu->setStyle(m_menuStyle.get());
                 }
@@ -832,16 +850,7 @@ void QuickBarApplet::trigger(QQuickItem *ctx, int idx)
                     d->scroll->scrollOffset = 0;
                     d->scroll->scrollFlags = QMenuPrivate::QMenuScroller::ScrollNone;
                 }
-                auto menuAction = m_currentMenu->menuAction();
-                for (QAction *action : m_currentMenu->actions()) {
-                    m_currentMenu->removeAction(action);
-                    if (m_sourceMenu) {
-                        m_sourceMenu->addAction(action);
-                    }
-                }
-                if (m_sourceMenu && menuAction) {
-                    menuAction->setMenu(m_sourceMenu);
-                }
+                restoreStolenActions();
             }
             m_sourceMenu = actionMenu;
             auto menuAction = m_sourceMenu->menuAction();
